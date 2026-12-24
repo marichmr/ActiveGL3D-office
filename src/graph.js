@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v9: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v14: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -63,6 +63,56 @@
 // while surface heights keep their own normalization), and
 // zooms about the fitted graph center so the graph, axis
 // panels and triad stay registered while zooming.
+// v10 mirrors DLL v11-v16: the Y scale switch converts
+// Maximum/Range/ticks from a canonical linear interval
+// (DB Range = 20*decades, Logarithmic Range = decades,
+// Linear Range = interval span) with scale-specific unit
+// labels (physical unit under Linear/Logarithmic, dB only
+// under DB, Decade for the Logarithmic range); graph types
+// are the unified 18 originals (no Flat/Smooth variants),
+// Flat/Smooth is the Color radio only (Smooth, Flat order),
+// Color Flat is discrete banding quantized per pixel (no
+// contour-line overlay, so real-time speed is kept), Smooth
+// is the continuous ramp, shading stays smooth and Phong
+// stays off by default; plain (wave) data levels the Y axis
+// to the data interval, widening only, like ag3d_set_surface.
+// v14 TopView Mode (General page) goes to the axis-aligned
+// top view (azimuth 0, elevation 90: X increasing right, Z
+// increasing up) at zoom 1 with no pan, so the fit layout
+// fills the canvas under the title with the cube plus the X
+// strip below and the Z strip on the right, as in the DLL
+// v17 top view; unchecking restores the previous azimuth,
+// elevation, zoom and pan exactly (also after save/reopen,
+// and Cancel reverts the whole view).
+// v13 matches the DLL v16 screen: jet palette formula,
+// per-vertex normal lighting (Ambient/Diffuse sliders),
+// no CSS blur for Antialiasing (it smeared the colors),
+// plane bitmap loads enable Blending so the photo shows
+// through the surface, and plane fill/grid defaults
+// follow the DLL. v12 mirrors the DLL v16 demo data: the
+// wave demo uses the DLL spawn rule (first three waves at
+// once, then one every 0.3-0.8 s up to five; life 3-5 s;
+// non-overlapping centers in [-1.4,1.4] surface coords;
+// slow drift; smoothstep fade 0.35 s in / 0.7 s out;
+// Gaussian sigma 0.85*scale, wave number
+// rand(6.5,9.5)/sqrt(scale), cos(k*r - speed*age)), the
+// surface is normalized by each frame's own min/max into
+// the box half-height [-0.25,0.25] (DLL
+// build_surface_vertices; the Y axis interval still only
+// widens), and alpha follows the DLL exactly: a graph item
+// is opaque unless Blending is on, when Alpha/255 applies
+// (default Alpha 125) -- loading a plane bitmap no longer
+// forces the surface semi-transparent, so enable Blending
+// for the texture-overlay look. Plane fill alpha is
+// Transparent ? Alpha/255 : 0.08 and plane bitmap alpha is
+// Transparent ? Alpha/255 : 0.92, as in the DLL plane pass.
+// v11: axis panels vanished in v10 because the new per-
+// vertex info attribute (location 2) stayed enabled, bound
+// to the just-deleted info buffer, while the texture
+// program (locations 0/1 only) drew the panels; some
+// WebGL drivers then drop those draws. The attribute is
+// now disabled before every texture-program pass and
+// before the main buffers are deleted.
 // The C++ core port (wasm/) will replace this renderer later;
 // the interaction model and property semantics are kept
 // identical on purpose.
@@ -76,27 +126,59 @@
   // Property sheet state. Defaults keep the stage 1 F-key demo
   // (magnitude) recognizable; the DLL Function page itself
   // defaults to Real / RMS / None / (jw)^0.
+  // Unified original graph types (DLL v13): one entry per
+  // type; the old Flat/Smooth variants are not types here.
+  // Flat/Smooth is the Color mode only: Flat = discrete
+  // color bands, Smooth = continuous ramp.
   const GRAPH_TYPES = ["ContourLineCeil","ContourLineFloor",
-    "ContourLine3D","ContourMapFlatCeil","ContourMapFlatFloor",
-    "ContourMapSmoothCeil","ContourMapSmoothFloor",
-    "ContourSurfaceFlat","ContourSurfaceSmooth","Mesh",
-    "MeshNoHiddenLine","MonoSurfaceFlat","MonoSurfaceSmooth",
-    "ColorSurfaceFlat","ColorSurfaceSmooth","LandScape",
-    "Waterfall","WaterfallNoHiddenLine","VectorCeil",
-    "VectorFloor","Vector3D","Bar","Complex"];
+    "ContourLine3D","ContourMapCeil","ContourMapFloor",
+    "ContourSurface","Mesh","MeshNoHiddenLine","MonoSurface",
+    "ColorSurface","LandScape","Waterfall",
+    "WaterfallNoHiddenLine","VectorCeil","VectorFloor",
+    "Vector3D","Bar","Complex"];
+  // Saved settings up to add-in v9 stored variant names;
+  // migrate each to the unified type plus its Color mode.
+  const LEGACY_GRAPH_TYPES = {
+    ContourMapFlatCeil: ["ContourMapCeil", "Flat"],
+    ContourMapSmoothCeil: ["ContourMapCeil", "Smooth"],
+    ContourMapFlatFloor: ["ContourMapFloor", "Flat"],
+    ContourMapSmoothFloor: ["ContourMapFloor", "Smooth"],
+    ContourSurfaceFlat: ["ContourSurface", "Flat"],
+    ContourSurfaceSmooth: ["ContourSurface", "Smooth"],
+    MonoSurfaceFlat: ["MonoSurface", "Flat"],
+    MonoSurfaceSmooth: ["MonoSurface", "Smooth"],
+    ColorSurfaceFlat: ["ColorSurface", "Flat"],
+    ColorSurfaceSmooth: ["ColorSurface", "Smooth"]
+  };
+  function migrateGraphType(item) {
+    if (!item || typeof item !== "object") return;
+    const legacy = LEGACY_GRAPH_TYPES[item.graphType];
+    if (legacy) {
+      item.graphType = legacy[0];
+      item.colorMode = legacy[1];
+    } else if (GRAPH_TYPES.indexOf(item.graphType) < 0) {
+      item.graphType = "ContourSurface";
+    }
+    if (item.colorMode !== "Flat") item.colorMode = "Smooth";
+  }
   function defaultGraphItem() {
     return { title:"Gabor representation - Gabor - Input",
-      visible:true, graphType:"ContourSurfaceSmooth",
+      visible:true, graphType:"ContourSurface",
       light:true, lightX:20, lightY:20, lightZ:-20,
-      blending:false, antialiasing:false, colorMode:"Smooth",
+      blending:false, antialiasing:true, colorMode:"Smooth",
       color:"#ff00ff", ambient:100, diffuse:200, alpha:125,
       phong:false, mesh:false };
   }
-  function defaultPlane(visible) {
+  // DLL PlaneColor defaults: Front/Back RGB(255,200,200),
+  // Left/Right RGB(200,200,255), Top/Bottom RGB(200,255,200).
+  const PLANE_COLORS = { Front:"#ffc8c8", Back:"#ffc8c8",
+    Left:"#c8c8ff", Right:"#c8c8ff",
+    Top:"#c8ffc8", Bottom:"#c8ffc8" };
+  function defaultPlane(visible, name) {
     return { visible:visible, transparent:false, alpha:125,
       texture:false, textureName:"", flipH:false, flipV:false,
       rotate:0, gridStyle:"Solid", gridWidth:1,
-      gridColor:"#00ff00", color:"#ffc0c0" };
+      gridColor:"#00ff00", color:PLANE_COLORS[name] || "#ffc8c8" };
   }
   function defaultAxis(min,max,unit) {
     return { min:min, max:max, unit:unit, visible:true,
@@ -108,7 +190,7 @@
     jw: 0, dbReference: 2e-5,
     functionName: "Gabor representation - Gabor - Input",
     functionVisible: true, compareMode: false,
-    graphType: "ContourSurfaceSmooth",
+    graphType: "ContourSurface",
     title: "Autospectrum (Vibration 1)",
     subtitle: "Working: Input: Run-up: FFT Analyzer",
     titleVisible:true, subtitleVisible:true,
@@ -122,14 +204,17 @@
     axisConvert:true, topViewMode:false,
     transformMode:"Rotation",
     xAxis: defaultAxis(0,200,"Hz"),
-    yAxis: Object.assign(defaultAxis(-58.64,21.36,"dB/20.00u"),
+    yAxis: Object.assign(defaultAxis(-58.64,21.36,"m/s2"),
       { scale:"DB", format:"Fixed", range:80 }),
     zAxis: defaultAxis(1000,4000,"RPM"),
     xAxisViewMode:"NONE",
     graphItems:[defaultGraphItem()], activeGraph:0,
-    planes:{ Front:defaultPlane(false), Back:defaultPlane(true),
-      Left:defaultPlane(true), Right:defaultPlane(true),
-      Top:defaultPlane(false), Bottom:defaultPlane(true) },
+    planes:{ Front:defaultPlane(false,"Front"),
+      Back:defaultPlane(true,"Back"),
+      Left:defaultPlane(true,"Left"),
+      Right:defaultPlane(true,"Right"),
+      Top:defaultPlane(false,"Top"),
+      Bottom:defaultPlane(true,"Bottom") },
     autoYZ:true, selectedPlane:"Front",
     cursors:{ X:{visible:true,style:"Solid"},
       Z:{visible:true,style:"Solid"},
@@ -141,7 +226,7 @@
     graphInfoVisible:false, graphInfo:"",
     cursorInfoWidth:1, autoCursorView:false,
     colors:{ controlBack:"#ffffff", graphBack:"#ffffff",
-      graphLine:"#595959", xCursor:"#ffffff",
+      graphLine:"#333333", xCursor:"#ffffff",
       yCursor:"#ffff00", addCursor:"#00ffff",
       titleFont:"#000000", title1Font:"#000000",
       xAxisFont:"#1a1a1a", yAxisFont:"#1a1a1a",
@@ -156,6 +241,10 @@
   let paused = false, functionMode = false;
   let heights = new Float32Array(NX * NZ);
   let waves = [];
+  let nextWaveSpawn = 0;
+  // Wave demo clock: advances only in wave mode (DLL demo_t
+  // freezes while paused or in Function mode).
+  let waveClock = 0, lastComputeT = null;
   let cursor = null; // {i, j}
   let lastPanels = []; let panX=0, panY=0;
   // Loaded plane bitmaps, one per plane name:
@@ -165,6 +254,13 @@
   let startTime = 0, pauseAccum = 0, pauseStart = 0;
   let yLo = -1, yHi = 1, yTicks = [-1, -0.5, 0, 0.5, 1];
   let surfLo = -1, surfHi = 1; // surface normalization range
+  // Canonical Y level (DLL v11): signed linear interval plus
+  // decades; display Maximum/Range/min derive from it in the
+  // selected scale, so a scale switch converts the numbers
+  // instead of relabeling them.
+  const yCanon = { valid:false, min:0, max:1, decades:4 };
+  let plainSurfaceActive = false;
+  let functionLinMin = 0, functionLinMax = 1;
   const axisTex = [null, null, null]; // {tex, key} for X, Y, Z
 
   // ---- Function conversion (original AvissFunctionEx) -------
@@ -307,46 +403,105 @@
   }
 
   // ---- Demo data --------------------------------------------
+  // Wave demo identical to the DLL test app UpdateSurface:
+  // up to five ripple sources in surface coords [-2,2],
+  // random size/amplitude, fading in, drifting slowly and
+  // fading out before a new one spawns somewhere else.
   function spawnWave(t) {
+    let cx = 0, cy = 0;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      cx = -1.4 + Math.random() * 2.8;
+      cy = -1.4 + Math.random() * 2.8;
+      let clear = true;
+      for (const other of waves) {
+        const dx = cx - other.cx, dy = cy - other.cy;
+        if (dx * dx + dy * dy < 0.49) clear = false;
+      }
+      if (clear) break;
+    }
+    const scale = 0.35 + Math.random() * 1.55;
     return {
-      x: 0.15 + Math.random() * 0.7, z: 0.15 + Math.random() * 0.7,
-      scale: 0.35 + Math.random() * 1.55,
+      cx, cy,
+      vx: -0.25 + Math.random() * 0.5,
+      vy: -0.25 + Math.random() * 0.5,
       amp: 0.30 + Math.random() * 0.65,
+      waveNumber: (6.5 + Math.random() * 3.0) / Math.sqrt(scale),
       speed: 9 + Math.random() * 5,
-      phase: Math.random() * Math.PI * 2,
-      born: t, life: 6 + Math.random() * 6
+      sigma: 0.85 * scale,
+      born: t, life: 3 + Math.random() * 2
     };
   }
   function computeHeights(t) {
     if (functionMode) {
+      lastComputeT = t;
       let vmin = Infinity;
+      // Linear converted interval, for the canonical Y level:
+      // convert once more with the DB display switched off.
+      const linProps = Object.assign({}, props,
+        { yAxis: Object.assign({}, props.yAxis,
+                               { scale: "Linear" }) });
+      let linMin = Infinity, linMax = -Infinity;
       for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
         const c = complexDemo(i, j);
-        const v = convertValue(c[0], c[1],
-                               i / (NX - 1) * X_MAX, props);
+        const freq = i / (NX - 1) * X_MAX;
+        const v = convertValue(c[0], c[1], freq, props);
+        const lin = convertValue(c[0], c[1], freq, linProps);
+        if (isFinite(lin)) {
+          if (lin < linMin) linMin = lin;
+          if (lin > linMax) linMax = lin;
+        }
         heights[j * NX + i] = v;
         if (isFinite(v) && v < vmin) vmin = v;
+      }
+      if (isFinite(linMin) && isFinite(linMax)) {
+        functionLinMin = linMin; functionLinMax = linMax;
       }
       if (!isFinite(vmin)) vmin = 0;
       for (let k = 0; k < heights.length; k++)
         if (!isFinite(heights[k])) heights[k] = vmin;
       return;
     }
+    // Advance the wave clock by the frame step only, so
+    // pausing, Function mode and headless computeHeights(0)
+    // calls never make the waves jump (DLL demo_t).
+    if (lastComputeT != null && t > lastComputeT)
+      waveClock += Math.min(t - lastComputeT, 0.1);
+    lastComputeT = t;
+    t = waveClock;
     waves = waves.filter(w => t - w.born < w.life);
-    while (waves.length < 5) waves.push(spawnWave(t));
-    for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
-      const x = i / (NX - 1), z = j / (NZ - 1);
-      let h = 0;
-      for (const w of waves) {
-        const dx = x - w.x, dz = z - w.z;
-        const r = Math.hypot(dx, dz);
-        const age = t - w.born;
-        const fade = Math.min(1, age / 1.2) * Math.min(1, (w.life - age) / 1.5);
-        const sigma = 0.16 * w.scale;
-        h += w.amp * fade * Math.exp(-(r * r) / (2 * sigma * sigma))
-           * Math.sin(w.speed * t - r * (14 / w.scale) + w.phase);
+    // First three appear right away so the demo starts
+    // lively, then one every 0.3-0.8 s until five run; a
+    // replacement spawns shortly after one fades out.
+    if (waves.length < 5 && t >= nextWaveSpawn) {
+      waves.push(spawnWave(t));
+      nextWaveSpawn = t + (waves.length < 3
+        ? 0.05 : 0.3 + Math.random() * 0.5);
+    }
+    heights.fill(0);
+    for (const w of waves) {
+      const age = Math.max(0, t - w.born);
+      // Smoothstep fade in/out so spawning and retiring a
+      // wave never pops (DLL envelope).
+      let envelope = 1;
+      if (age < 0.35) {
+        const f = age / 0.35;
+        envelope = f * f * (3 - 2 * f);
+      } else if (w.life - age < 0.7) {
+        const f = (w.life - age) / 0.7;
+        envelope = f * f * (3 - 2 * f);
       }
-      heights[j * NX + i] = h;
+      const cx = Math.max(-1.6, Math.min(1.6, w.cx + w.vx * age));
+      const cy = Math.max(-1.6, Math.min(1.6, w.cy + w.vy * age));
+      const phase = w.speed * age;
+      for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
+        const x = -2 + 4 * i / (NX - 1);
+        const y = -2 + 4 * j / (NZ - 1);
+        const dx = x - cx, dy = y - cy;
+        const r = Math.hypot(dx, dy);
+        const falloff = Math.exp(-(r * r) / (w.sigma * w.sigma));
+        heights[j * NX + i] += w.amp * envelope * falloff
+          * Math.cos(w.waveNumber * r - phase);
+      }
     }
   }
 
@@ -427,10 +582,98 @@
       ticks.push(Math.round(k * step / step) * step);
     return ticks;
   }
-  // Wave demo: fixed Y range. The five waves sum to well
-  // under +/-2.5, so the surface keeps a constant scale
-  // instead of jumping whenever a wave spawns or dies.
-  const WAVE_Y = { lo: -2.5, hi: 2.5, ticks: [-2, -1, 0, 1, 2] };
+  // ---- Y scale conversion (DLL v11 canonical level) -------
+  function yClampDecades(d) {
+    if (!(d > 0) || !isFinite(d)) return 4;
+    return Math.max(0.05, Math.min(30, d));
+  }
+  function ySignedDb(v, ref) {
+    if (v === 0 || !(ref > 0)) return 0;
+    const db = 20 * Math.log10(Math.abs(v) / ref);
+    return v < 0 ? -db : db;
+  }
+  function ySignedSpanDecades(lo, hi, ref) {
+    if (lo === 0 || hi === 0 || !(ref > 0)) return 4;
+    return yClampDecades(
+      (ySignedDb(hi, ref) - ySignedDb(lo, ref)) / 20);
+  }
+  function yRef() {
+    return props.dbReference > 0 ? props.dbReference : 2e-5;
+  }
+  function yCanonFix() {
+    if (!(yCanon.max > yCanon.min)) {
+      const mid = (yCanon.max + yCanon.min) * 0.5;
+      const half = Math.max(Math.abs(mid) * 0.5, 1e-12);
+      yCanon.max = mid + half; yCanon.min = mid - half;
+    }
+    yCanon.decades = yClampDecades(yCanon.decades);
+    yCanon.valid = true;
+  }
+  // Interpret the current display Maximum/Range/min (entered
+  // or restored) in the selected scale, DLL y_read_display.
+  function yReadDisplay() {
+    const ax = props.yAxis, ref = yRef();
+    if (ax.scale === "DB") {
+      yCanon.decades = yClampDecades(ax.range / 20);
+      yCanon.max = ref * Math.pow(10, ax.max / 20);
+      yCanon.min = yCanon.max / Math.pow(10, yCanon.decades);
+    } else if (ax.scale === "Logarithmic") {
+      yCanon.decades = yClampDecades(ax.range);
+      yCanon.max = ax.max;
+      yCanon.min = ax.max / Math.pow(10, yCanon.decades);
+    } else {
+      yCanon.max = ax.max; yCanon.min = ax.min;
+      yCanon.decades = ySignedSpanDecades(ax.min, ax.max, ref);
+    }
+    yCanonFix();
+  }
+  function yCanonInit() {
+    if (!yCanon.valid) yReadDisplay();
+  }
+  // Derive display Maximum/Range/min from canonical state.
+  // Phase Function values stay in degrees (effective Linear).
+  function yWriteDisplay() {
+    const ax = props.yAxis, ref = yRef();
+    yCanon.decades = yClampDecades(yCanon.decades);
+    const scale = (functionMode && props.coordinate === "Phase")
+      ? "Linear" : ax.scale;
+    if (scale === "DB") {
+      const peak = yCanon.max !== 0 ? yCanon.max : yCanon.min;
+      ax.max = ySignedDb(peak, ref);
+      ax.range = 20 * yCanon.decades;
+      ax.min = ax.max - ax.range;
+    } else if (scale === "Logarithmic") {
+      let peak = yCanon.max > 0 ? yCanon.max
+                                 : Math.abs(yCanon.min);
+      if (!(peak > 0)) peak = 1;
+      ax.max = peak;
+      ax.range = yCanon.decades;
+      ax.min = peak / Math.pow(10, yCanon.decades);
+    } else {
+      ax.max = yCanon.max; ax.min = yCanon.min;
+      ax.range = yCanon.max - yCanon.min;
+    }
+  }
+  // Physical unit text; older saves stored the dB unit here.
+  function yPhysicalUnit() {
+    const u = String(props.yAxis.unit || "");
+    return (!u || u.indexOf("dB/") === 0) ? "m/s2" : u;
+  }
+  // Y page unit labels follow the scale, as in the original:
+  // Maximum carries the physical unit (Pa, m/s2, ...) except
+  // under DB, where it is the dB reference; Range is dB,
+  // Decade, or the physical unit.
+  function yUnitLabels() {
+    const phys = yPhysicalUnit();
+    if (props.yAxis.scale === "DB") {
+      const ref = yRef();
+      return { max: "dB/" + (ref === 2e-5 ? "20.00u"
+              : formatRef(ref)) + " Pa", range: "dB" };
+    }
+    if (props.yAxis.scale === "Logarithmic")
+      return { max: phys, range: "Decade" };
+    return { max: phys, range: phys };
+  }
   function yAxisTitle() {
     if (functionMode && props.coordinate === "Phase")
       return "YAxis[deg]";
@@ -523,13 +766,22 @@
   function computeLayoutFit(az, el, w, h, fontSize, yInfo,
                             layout) {
     const am = arrowMetrics(w, h);
+    // In TopView the fitted graph fills the canvas, so
+    // reserve the chart-title block at the top (DLL layout)
+    // instead of letting the cube slide under the title.
+    const titleReserve = props.topViewMode
+      ? (props.titleVisible ? (props.titleFontSize || 10) + 10 : 0)
+        + (props.subtitleVisible
+            ? (props.subtitleFontSize || 10) + 8 : 0) + 8
+      : 8;
     const reserve = props.axisArrowVisible
       ? { left: am.ox + am.radius * 0.25,
-          bottom: am.radius * 0.9 + 12, top: 8, right: 8 }
-      : { left: 8, bottom: 8, top: 8, right: 8 };
+          bottom: am.radius * 0.9 + 12,
+          top: titleReserve, right: 8 }
+      : { left: 8, bottom: 8, top: titleReserve, right: 8 };
     const availW = Math.max(40, w - reserve.left - reserve.right);
     const availH = Math.max(40, h - reserve.top - reserve.bottom);
-    const H = 0.5 * (props.objectHeight || 1);
+    const H = 0.25 * (props.objectHeight || 1);
     for (let iter = 0; iter < 10; iter++) {
       const m = mvpFor(az, el, 1, w / h, layout);
       let minX = Infinity, maxX = -Infinity;
@@ -599,7 +851,7 @@
     const yAtBack = azFromFront < 45 || azNorm === -45;
     const yX = yAtBack ? xSide : -xSide;
     const yZ = yAtBack ? -zFront : zFront;
-    const h = 0.5, hy = 0.5 * (props.objectHeight || 1);
+    const h = 0.5, hy = 0.25 * (props.objectHeight || 1);
     return [
       [[-h, -hy, zFront * h], [h, -hy, zFront * h]], // X
       [[yX * h, -hy, yZ * h], [yX * h, hy, yZ * h]], // Y
@@ -616,7 +868,7 @@
       a[axis] = -0.5; b[axis] = 0.5;
       a[fixed[0]] = b[fixed[0]] = s1;
       a[fixed[1]] = b[fixed[1]] = s2;
-      const hy = 0.5 * (props.objectHeight || 1);
+      const hy = 0.25 * (props.objectHeight || 1);
       a[1] *= hy / 0.5; b[1] *= hy / 0.5;
       edges.push([a, b]);
     }
@@ -903,15 +1155,79 @@
     const n = parseInt(String(hex).replace("#",""), 16);
     return [((n>>16)&255)/255, ((n>>8)&255)/255, (n&255)/255];
   }
-  // Height -> 0..1 in the cube, always linear between the
-  // Y bounds: DLL build_surface_vertices normalizes by the
-  // data range under every scale (only the panel tick
-  // values/positions are geometric under Logarithmic).
-  // Non-finite heights land on the floor.
+  // Height -> 0..1 fraction of this frame's own min/max:
+  // DLL build_surface_vertices normalizes by the frame data
+  // range under every scale and every Y level (manual,
+  // widening plain interval, Function), so the surface
+  // always fills the box half-height [-0.25, 0.25] even
+  // though the Y axis interval only widens. Non-finite
+  // heights land on the floor.
   function yFraction(h) {
     if (!isFinite(h)) return 0;
     const f = (h - surfLo) / Math.max(1e-9, surfHi - surfLo);
     return isFinite(f) ? Math.max(0, Math.min(1, f)) : 0;
+  }
+  function itemBrightness(item) {
+    if (!item) return 1;
+    // DLL fixed-pipeline lighting: Ambient/255 plus
+    // Diffuse/255 times the normal/light dot product.
+    // The dot product itself is per vertex (vertexLight);
+    // this is only the flat fallback for line work.
+    if (!item.light) return 1;
+    return item.ambient / 255 + item.diffuse / 255 * 0.7;
+  }
+  // Eye-space vertex normals from the height gradient,
+  // rotated with the same convention as mvpFor, so slopes
+  // facing the DLL light (20,20,-20 eye space) brighten
+  // and slopes facing away darken, as in the DLL Gouraud
+  // shading. Recomputed per frame in buildBuffer.
+  let eyeNormals = null;
+  function computeEyeNormals() {
+    const a = azimuth * Math.PI / 180;
+    const e = elevation * Math.PI / 180;
+    const cx = Math.cos(-e), sx = Math.sin(-e);
+    const cy = Math.cos(-a), sy = Math.sin(-a);
+    const H = 0.25 * (props.objectHeight || 1);
+    const yAt = (i, j) => -H + 2 * H *
+      yFraction(heights[Math.max(0, Math.min(NZ - 1, j)) * NX
+        + Math.max(0, Math.min(NX - 1, i))]);
+    eyeNormals = new Float32Array(NX * NZ * 3);
+    const dx = 1 / (NX - 1), dz = 1 / (NZ - 1);
+    for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
+      const gx = (yAt(i + 1, j) - yAt(i - 1, j)) / (2 * dx);
+      const gz = (yAt(i, j + 1) - yAt(i, j - 1)) / (2 * dz);
+      let nx = -gx, ny = 1, nz = -gz;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      const o = (j * NX + i) * 3;
+      eyeNormals[o] = cy * nx + sy * nz;
+      eyeNormals[o + 1] = sx * sy * nx + cx * ny - sx * cy * nz;
+      eyeNormals[o + 2] = -cx * sy * nx + sx * ny + cx * cy * nz;
+    }
+  }
+  function vertexLight(item, i, j, flatY) {
+    if (!item || !item.light) return 1;
+    const amb = Math.max(0, Math.min(255, item.ambient)) / 255;
+    const dif = Math.max(0, Math.min(255, item.diffuse)) / 255;
+    let n;
+    if (flatY != null || !eyeNormals) {
+      // Flat map/ceiling: model normal is +Y (or -Y floor).
+      const e = elevation * Math.PI / 180;
+      const sgn = flatY != null && flatY < 0 ? -1 : 1;
+      n = [0, sgn * Math.cos(e), sgn * Math.sin(-e)];
+    } else {
+      const o = (j * NX + i) * 3;
+      n = [eyeNormals[o], eyeNormals[o + 1], eyeNormals[o + 2]];
+    }
+    const lx = item.lightX == null ? 20 : item.lightX;
+    const ly = item.lightY == null ? 20 : item.lightY;
+    const lz = item.lightZ == null ? -20 : item.lightZ;
+    const ll = Math.hypot(lx, ly, lz) || 1;
+    const d = Math.max(0,
+      (n[0] * lx + n[1] * ly + n[2] * lz) / ll);
+    let b = amb + dif * d;
+    if (item.phong) b *= 1.05;
+    return b;
   }
   function colorFor(h, item) {
     const t = yFraction(h);
@@ -920,26 +1236,25 @@
       // Discrete color bands (Color Number), shading smooth.
       const n = Math.max(2, Math.min(256,
         Math.round(props.colorNumber) || 32));
-      band = Math.min(n - 1, Math.floor(t * n)) / (n - 1);
+      band = (Math.min(n - 1, Math.floor(t * n)) + 0.5) / n;
     }
-    // blue -> cyan -> green -> yellow -> red
-    const stops = [[0,0,1],[0,1,1],[0,1,0],[1,1,0],[1,0,0]];
-    const s = band * 4, k = Math.min(3, Math.floor(s)), f = s - k;
-    let rgb = [0,1,2].map(c => stops[k][c] + (stops[k+1][c] - stops[k][c]) * f);
-    if (item) {
-      let b = item.light ? (item.ambient + item.diffuse) / 300 : 0.75;
-      if (item.phong) b *= 1.15;
-      rgb = rgb.map(c => Math.min(1, c * b));
-    }
+    // DLL jet palette (contour texture / vertex_color):
+    // dark blue -> blue -> cyan -> green -> yellow -> red
+    // -> dark red, not the saturated pure-color stops.
+    const jet = k => Math.max(0, Math.min(1,
+      1.5 - Math.abs(4 * band - k)));
+    let rgb = [jet(3), jet(2), jet(1)];
+    // Lighting is applied per vertex in the shader
+    // (info.w); do not multiply here or it applies twice.
     return rgb;
   }
   function vertex(i, j) {
     const x = i / (NX - 1) - 0.5, z = j / (NZ - 1) - 0.5;
     const h = heights[j * NX + i];
-    // Normalize to the Y range; clamp so manual ranges (or a
-    // rare wave peak) never push the surface out of the cube.
+    // DLL build_surface_vertices: y = (v - zmid) / zrange
+    // * 0.5, i.e. the frame min/max fill [-0.25, 0.25].
     const f = yFraction(h);
-    const y = (-0.5 + f) * (props.objectHeight || 1);
+    const y = (-0.25 + 0.5 * f) * (props.objectHeight || 1);
     return [x, y, z, h];
   }
   function buildBuffer() {
@@ -950,59 +1265,95 @@
     }
     if (!isFinite(hmin)) { hmin = 0; hmax = 1; }
     if (props.yAxis.manual) {
-      yHi = props.yAxis.max;
-      yLo = props.yAxis.scale === "DB" && props.yAxis.range > 0
-        ? yHi - props.yAxis.range : props.yAxis.min;
-      if (!isFinite(yLo)) yLo = hmin;
-      if (!isFinite(yHi) || !(yHi > yLo)) yHi = yLo + 1;
+      // Manual Maximum/Range latch (DLL y_level_manual): the
+      // canonical interval is kept until AutoScale or new
+      // Function data; display values derive from it.
+      yCanonInit();
+      yWriteDisplay();
+      yLo = props.yAxis.min; yHi = props.yAxis.max;
+      if (!(yHi > yLo)) yHi = yLo + 1;
       yTicks = yAxisTicks(yLo, yHi);
-      surfLo = yLo; surfHi = yHi;
+      // Surface normalization is per-frame (DLL), even
+      // under a manual Y level: only the axis labels keep
+      // the manual interval.
+      surfLo = hmin; surfHi = hmax;
+      if (!(surfHi > surfLo)) surfHi = surfLo + 1;
     } else if (!functionMode) {
-      // Wave demo: surface heights keep the fixed range
-      // (stable scale, no per-frame rescaling as waves
-      // spawn and die), but the Y panel follows the axis
-      // scale/range like the DLL panel, so a checked DB
-      // scale shows dB ticks (max/range, DB fractions)
-      // instead of linear wave ticks.
-      surfLo = WAVE_Y.lo; surfHi = WAVE_Y.hi;
-      const ax = props.yAxis;
-      if (ax.scale === "DB" && ax.range > 0
-          && isFinite(ax.max)) {
-        yHi = ax.max; yLo = yHi - ax.range;
-      } else if (isFinite(ax.min) && isFinite(ax.max)
-                 && ax.max > ax.min
-                 && !(ax.scale === "Linear"
-                      && ax.min === WAVE_Y.lo)) {
-        yLo = ax.min; yHi = ax.max;
-      } else {
-        yLo = WAVE_Y.lo; yHi = WAVE_Y.hi;
+      // Plain data (DLL ag3d_set_surface): the first plain
+      // frame levels exactly to the data interval, later
+      // frames only widen it, so axis labels correspond to
+      // the data instead of a leftover dB interval and do
+      // not jitter as waves spawn and die.
+      yCanonInit();
+      if (!plainSurfaceActive && hmax - hmin < 1e-6) {
+        // Waves are still fading in from zero; do not latch
+        // a degenerate interval as the data level.
+        yWriteDisplay();
+        yLo = props.yAxis.min; yHi = props.yAxis.max;
+        if (!(yHi > yLo)) yHi = yLo + 1;
+        yTicks = yAxisTicks(yLo, yHi);
+        surfLo = hmin; surfHi = hmax;
+        if (!(surfHi > surfLo)) surfHi = surfLo + 1;
+      } else if (!plainSurfaceActive) {
+        yCanon.max = hmax; yCanon.min = hmin;
+        plainSurfaceActive = true;
+        yCanon.decades = ySignedSpanDecades(hmin, hmax, yRef());
+        yCanonFix();
+      } else if (hmax > yCanon.max || hmin < yCanon.min) {
+        if (hmax > yCanon.max) yCanon.max = hmax;
+        if (hmin < yCanon.min) yCanon.min = hmin;
+        yCanon.decades = ySignedSpanDecades(
+          yCanon.min, yCanon.max, yRef());
+        yCanonFix();
       }
-      if (!(yHi > yLo)) { yLo = WAVE_Y.lo; yHi = WAVE_Y.hi; }
-      yTicks = ax.scale === "Linear"
-          && yLo === WAVE_Y.lo && yHi === WAVE_Y.hi
-        ? WAVE_Y.ticks : yAxisTicks(yLo, yHi);
+      if (plainSurfaceActive) {
+        yWriteDisplay();
+        yLo = props.yAxis.min; yHi = props.yAxis.max;
+        if (!(yHi > yLo)) yHi = yLo + 1;
+        yTicks = yAxisTicks(yLo, yHi);
+        // Axis interval above only widens (DLL Y level);
+        // the surface itself is normalized by this frame's
+        // min/max, so a small wave still fills the box.
+        surfLo = hmin; surfHi = hmax;
+        if (!(surfHi > surfLo)) surfHi = surfLo + 1;
+      }
     } else {
-      // Function demo: DLL rebuild_function_surface with
-      // level_y_axis sets Y min/max/range to the exact
-      // converted data min/max (no nice rounding), so a
-      // Linear/DB switch re-levels to the new converted
-      // range and the Y page fields follow it.
-      yLo = hmin; yHi = hmax;
-      if (!isFinite(yLo)) yLo = 0;
-      if (!isFinite(yHi) || !(yHi > yLo)) yHi = yLo + 1;
+      // Function demo: canonical level from the linear
+      // converted interval; display Maximum/Range/min derive
+      // from it in the selected scale, so a later scale
+      // switch converts instead of relabeling the same
+      // numbers (DLL rebuild_function_surface).
+      plainSurfaceActive = false;
+      yCanon.max = functionLinMax; yCanon.min = functionLinMin;
+      if (props.coordinate !== "Phase")
+        yCanon.decades = ySignedSpanDecades(
+          functionLinMin, functionLinMax, yRef());
+      yCanonFix();
+      yWriteDisplay();
+      yLo = props.yAxis.min; yHi = props.yAxis.max;
+      if (!(yHi > yLo)) yHi = yLo + 1;
       yTicks = yAxisTicks(yLo, yHi);
-      surfLo = yLo; surfHi = yHi;
-      props.yAxis.min = yLo;
-      props.yAxis.max = yHi;
-      props.yAxis.range = yHi - yLo;
+      surfLo = hmin; surfHi = hmax;
+      if (!(surfHi > surfLo)) surfHi = surfLo + 1;
     }
-    const pos = [], col = [];
-    const pushV = (v, c, a) => { pos.push(v[0],v[1],v[2]); col.push(c[0],c[1],c[2], a==null?1:a); };
+    computeEyeNormals();
+    const pos = [], col = [], info = [];
+    // info per vertex: (height fraction, band count, use
+    // ramp, brightness). Color Flat quantizes the fraction
+    // per pixel in the fragment shader (the DLL band texture
+    // with GL_NEAREST), so bands step like contour terraces
+    // with no contour-line overlay and no extra CPU work.
+    const pushV = (v, c, a, inf) => {
+      pos.push(v[0],v[1],v[2]);
+      col.push(c[0],c[1],c[2], a==null?1:a);
+      const q = inf || [0,0,0,1];
+      info.push(q[0],q[1],q[2],q[3]);
+    };
     const line = (a,b,c,alpha) => { pushV(a,c,alpha); pushV(b,c,alpha); };
     let surfCount = 0;
     const surfStart = () => { surfCount = pos.length/3; };
     // Planes first (translucent quads + gridlines).
-    const H = 0.5 * (props.objectHeight || 1);
+    const H = 0.25 * (props.objectHeight || 1);
     const planeQuads = {
       Front:[[-.5,-H,.5],[.5,-H,.5],[.5,H,.5],[-.5,H,.5]],
       Back:[[.5,-H,-.5],[-.5,-H,-.5],[-.5,H,-.5],[.5,H,-.5]],
@@ -1037,39 +1388,43 @@
       // fill would only wash it out, so skip the fill there
       // (gridlines below still draw).
       if (!planeTextureVisible(name)) {
-        const a = pl.transparent ? pl.alpha/255 : 0.18;
+        // DLL plane fill alpha: Transparent ? Alpha : 0.08.
+        const a = pl.transparent
+          ? Math.max(0, Math.min(255, pl.alpha)) / 255 : 0.08;
         const c = hexRgb(pl.color);
         pushV(q[0],c,a); pushV(q[1],c,a); pushV(q[2],c,a);
         pushV(q[0],c,a); pushV(q[2],c,a); pushV(q[3],c,a);
       }
       const gc = hexRgb(pl.gridColor);
-      for (let k=1;k<5;k++) {
-        const f=k/5, lerp=(u,v)=>u.map((x,i)=>x+(v[i]-x)*f);
+      for (let k=1;k<4;k++) {
+        const f=k/4, lerp=(u,v)=>u.map((x,i)=>x+(v[i]-x)*f);
         planeLines.push([lerp(q[0],q[1]), lerp(q[3],q[2]), gc, pl]);
         planeLines.push([lerp(q[0],q[3]), lerp(q[1],q[2]), gc, pl]);
       }
     }
     const planeCount = pos.length/3;
     surfStart();
-    // With a plane bitmap loaded (e.g. an engine-room photo
-    // on the bottom plane) the surface overlays it
-    // semi-transparently, like a contour map over the photo:
-    // alpha 125/255 unless the item's own Blending alpha is
-    // already lower. draw() then renders planes/textures
-    // first and the surface over them without depth writes.
-    const textureOverlay = anyPlaneTexture();
-    const alphaOf = item => {
-      const own = item.blending ? item.alpha/255 : 1;
-      return textureOverlay ? Math.min(own, 125/255) : own;
-    };
+    // DLL alpha rule (ApplyProperty): an item is opaque
+    // unless Blending (transparency) is on, when
+    // Alpha/255 applies (default Alpha 125). Loading a
+    // plane bitmap does NOT force the surface
+    // semi-transparent in the DLL; for the contour-over-
+    // photo look the user enables Blending on the Graph3D
+    // page, and draw() then renders planes/textures first
+    // and the surface over them without depth writes.
+    const alphaOf = item => item.blending
+      ? Math.max(0, Math.min(255,
+          item.alpha == null ? 125 : item.alpha)) / 255
+      : 1;
     const drawItem = (item, yOff) => {
       if (!item.visible || !props.functionVisible) return;
       const type = item.graphType;
       const alpha = alphaOf(item);
       const mono = type.indexOf("Mono")===0 || type==="Complex";
-      const flatType = /Flat/.test(type);
-      const effItem = Object.assign({}, item,
-        { colorMode: flatType ? "Flat" : item.colorMode });
+      // GraphType and Color Flat/Smooth are independent
+      // (DLL v12-v13): the type never rewrites the color
+      // mode, and the color mode never rewrites the type.
+      const effItem = item;
       const V = (i,j,flatY) => {
         const v = vertex(i,j);
         if (flatY != null) v[1] = flatY;
@@ -1077,11 +1432,17 @@
         return v;
       };
       const C = (h) => mono ? hexRgb(item.color) : colorFor(h, effItem);
+      const bandN = (!mono && item.colorMode === "Flat")
+        ? Math.max(2, Math.min(256,
+            Math.round(props.colorNumber) || 32)) : 0;
       const tri = (a,b,c2) => {
-        pushV(a[0], C(a[1]), alpha); pushV(b[0], C(b[1]), alpha);
-        pushV(c2[0], C(c2[1]), alpha);
+        for (const vtx of [a,b,c2])
+          pushV(vtx[0], C(vtx[1]), alpha,
+            [yFraction(vtx[1]), bandN, mono ? 0 : 1,
+             vertexLight(item, vtx[2], vtx[3], vtx[4])]);
       };
-      const P = (i,j,flatY) => [V(i,j,flatY), heights[j*NX+i]];
+      const P = (i,j,flatY) =>
+        [V(i,j,flatY), heights[j*NX+i], i, j, flatY];
       const isMap = type.indexOf("ContourMap")===0;
       const isLine = type.indexOf("ContourLine")===0;
       if (isMap || (!isLine && type!=="Mesh" && type!=="MeshNoHiddenLine"
@@ -1130,7 +1491,7 @@
     for (const e of planeLines) {
       // Gridline style: dash/dot approximated by splitting.
       const pl=e[3];
-      if (pl.gridStyle==="Solid") line(e[0],e[1],e[2],0.7);
+      if (pl.gridStyle==="Solid") line(e[0],e[1],e[2],0.55);
       else {
         const n = pl.gridStyle==="Dot" ? 24 : 12;
         for (let k=0;k<n;k+=2) {
@@ -1176,10 +1537,10 @@
           props.colors.addCursor,props.cursors.Add.style);
       }
     }
-    const transparent = textureOverlay
-      || props.graphItems.some(i => i.visible && i.blending
-                                  && i.alpha < 255);
+    const transparent = props.graphItems.some(
+      i => i.visible && i.blending && i.alpha < 255);
     return { pos:new Float32Array(pos), col:new Float32Array(col),
+             info:new Float32Array(info),
              surfCount, planeCount, transparent };
   }
 
@@ -1209,8 +1570,9 @@
     return uv;
   }
   function planeTextureAlpha(pl) {
+    // DLL textured plane: Transparent ? Alpha : 0.92.
     return pl.transparent
-      ? Math.max(0, Math.min(1, pl.alpha / 255)) : 1;
+      ? Math.max(0, Math.min(255, pl.alpha)) / 255 : 0.92;
   }
   function anyPlaneTexture() {
     return Object.keys(props.planes).some(planeTextureVisible);
@@ -1233,8 +1595,12 @@
       .filter(planeTextureVisible);
     if (!names.length) return;
     const m = mvpFor(azimuth, elevation, zoom, w / Math.max(1, h));
-    const H = 0.5 * (props.objectHeight || 1);
+    const H = 0.25 * (props.objectHeight || 1);
     gl.useProgram(texProg);
+    // Texture program uses locations 0/1 only; a leftover
+    // enabled location 2 (main program info attribute)
+    // can make some drivers drop the draw.
+    gl.disableVertexAttribArray(2);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
@@ -1291,6 +1657,10 @@
       props.axisFontSize,
       { lo: yLo, hi: yHi, ticks: yTicks, title: yAxisTitle() });
     gl.useProgram(texProg);
+    // See drawPlaneTextures: location 2 must not stay
+    // enabled (bound to the deleted info buffer) here,
+    // or the axis panels silently fail to draw.
+    gl.disableVertexAttribArray(2);
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -1487,6 +1857,8 @@
                   gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.disableVertexAttribArray(2);
+    gl.vertexAttrib4f(2, 0, 0, 0, 1);
     gl.drawArrays(gl.TRIANGLES, 0, pos.length / 3);
     gl.deleteBuffer(pb); gl.deleteBuffer(cb);
     gl.enable(gl.DEPTH_TEST);
@@ -1566,10 +1938,26 @@
     gl.bufferData(gl.ARRAY_BUFFER, b.col, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    const ib = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ARRAY_BUFFER, b.info, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0);
+    const rebind = () => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, pb);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, cb);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, ib);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0);
+    };
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     if (b.transparent) {
-      // Semi-transparent surface (Blending, or a plane bitmap
-      // loaded): plane fills and bitmaps first with no depth
+      // Semi-transparent surface (Blending on, Alpha < 255):
+      // plane fills and bitmaps first with no depth
       // writes, then the surface blends over them. Drawing
       // the surface first would let its depth hide the
       // bottom-plane photo except for a strip.
@@ -1579,12 +1967,7 @@
       gl.useProgram(prog);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.bindBuffer(gl.ARRAY_BUFFER, pb);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, cb);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+      rebind();
       gl.uniformMatrix4fv(mvpLoc, false,
                           mvpFor(azimuth, elevation, zoom, aspect));
       gl.depthMask(false);
@@ -1607,16 +1990,12 @@
     gl.useProgram(prog);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.bindBuffer(gl.ARRAY_BUFFER, pb);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, cb);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    rebind();
     gl.uniformMatrix4fv(mvpLoc, false,
                         mvpFor(azimuth, elevation, zoom, aspect));
     gl.drawArrays(gl.LINES, b.surfCount, b.pos.length / 3 - b.surfCount);
-    gl.deleteBuffer(pb); gl.deleteBuffer(cb);
+    gl.disableVertexAttribArray(2);
+    gl.deleteBuffer(pb); gl.deleteBuffer(cb); gl.deleteBuffer(ib);
     drawAxisPanels();
     drawAxisArrow();
     const info = document.getElementById("cursorInfo");
@@ -1753,12 +2132,13 @@
         };
     }
     return JSON.stringify({
-      version: 9,
+      version: 14,
       props: JSON.parse(JSON.stringify(props)),
       planeImages: planeImages,
       functionMode: functionMode,
       azimuth: azimuth, elevation: elevation, zoom: zoom,
-      panX: panX, panY: panY
+      panX: panX, panY: panY,
+      prevView: sheetState.prevView
     });
   }
   function mergeProps(dst, src) {
@@ -1776,6 +2156,19 @@
     if (!data || typeof data !== "object" || !data.props)
       return false;
     mergeProps(props, data.props);
+    // Migrate pre-v10 graph type variants to the unified
+    // types plus Color mode (DLL v13 saved-settings rule).
+    migrateGraphType(props);
+    if (Array.isArray(props.graphItems))
+      props.graphItems.forEach(migrateGraphType);
+    const activeItem = props.graphItems
+      && props.graphItems[props.activeGraph];
+    if (activeItem) {
+      props.graphType = activeItem.graphType;
+      props.colorMode = activeItem.colorMode;
+    }
+    yCanon.valid = false;
+    plainSurfaceActive = false;
     // Canonicalize scale names saved by older versions
     // ("dB"/"Db"/numeric) so the checked radio, conversion
     // and tick generation all see the same value.
@@ -1802,7 +2195,35 @@
     zoom = num(data.zoom, 0.3, 4, zoom);
     panX = num(data.panX, -2, 2, panX);
     panY = num(data.panY, -2, 2, panY);
+    if (data.prevView && typeof data.prevView === "object")
+      sheetState.prevView = {
+        azimuth: num(data.prevView.azimuth, -720, 720, -10),
+        elevation: num(data.prevView.elevation, -90, 90, 70),
+        zoom: num(data.prevView.zoom, 0.3, 4, 1),
+        panX: num(data.prevView.panX, -2, 2, 0),
+        panY: num(data.prevView.panY, -2, 2, 0) };
+    if (props.topViewMode) {
+      // Saved with TopView on: show the fitted top view even
+      // if an older version saved a rotated/zoomed camera.
+      if (!sheetState.prevView)
+        sheetState.prevView = { azimuth: azimuth,
+          elevation: elevation, zoom: zoom,
+          panX: panX, panY: panY };
+      azimuth = 0; elevation = 90; zoom = 1;
+      panX = 0; panY = 0;
+    }
     restorePlaneImages(data.planeImages);
+    // v13 migration: documents saved by v12 or earlier
+    // with a plane photo had the plane forced translucent
+    // and the surface opaque, so the photo barely showed.
+    // Match the DLL screen: plane near-opaque, surface
+    // blending on.
+    if (!(data.version >= 13) && data.planeImages
+        && Object.keys(data.planeImages).length) {
+      for (const name in data.planeImages)
+        if (props.planes[name]) props.planes[name].transparent = false;
+      for (const gi of props.graphItems) gi.blending = true;
+    }
     return true;
   }
   function parseSaved(raw) {
@@ -1918,8 +2339,11 @@
     applyTitle();
   }
   function applyAntialiasing() {
-    if (canvas) canvas.style.filter =
-      props.graphItems.some(i=>i.antialiasing) ? "blur(0.4px)" : "";
+    // DLL Antialiasing is MSAA on edges, never a blur.
+    // The WebGL context is created with antialias:true
+    // (the MSAA default framebuffer); a CSS blur here
+    // smeared the whole graph, colors and photo alike.
+    if (canvas) canvas.style.filter = "";
   }
   function snapshotCanvas(scale) {
     const out=document.createElement("canvas");
@@ -1969,12 +2393,16 @@
   // sheet opens from closed is what Cancel reverts to, and
   // Apply/OK commit it. Edits still apply live, as before.
   const sheetState = { snapshot: null, dirty: false,
-    page: "Function", rebuilding: false, prevElevation: 70,
+    page: "Function", rebuilding: false, prevView: null,
     open: false };
   function takeSnapshot() {
     sheetState.snapshot = {
       props: JSON.parse(JSON.stringify(props)),
-      functionMode: functionMode, elevation: elevation,
+      functionMode: functionMode,
+      azimuth: azimuth, elevation: elevation, zoom: zoom,
+      panX: panX, panY: panY,
+      prevView: sheetState.prevView
+        ? Object.assign({}, sheetState.prevView) : null,
       tex: Object.assign({}, planeTex)
     };
     sheetState.dirty = false;
@@ -1986,7 +2414,11 @@
     for (const k in props) delete props[k];
     Object.assign(props, copy);
     functionMode = snap.functionMode;
-    elevation = snap.elevation;
+    azimuth = snap.azimuth; elevation = snap.elevation;
+    zoom = snap.zoom; panX = snap.panX; panY = snap.panY;
+    sheetState.prevView = snap.prevView;
+    yCanon.valid = false;
+    plainSurfaceActive = false;
     for (const name in planeTex)
       if (!(name in snap.tex)) delete planeTex[name];
     for (const name in snap.tex) {
@@ -1997,21 +2429,23 @@
     applyAntialiasing();
     sheetState.dirty = false;
   }
-  // YAxis Scale radio, DLL v10 behavior: the change applies
-  // live through ag3d_set_properties, which re-converts and
-  // re-levels only when a Function is stored
-  // (rebuild_function_surface returns false otherwise).
-  // With plain surface data nothing changes: no demo switch,
-  // no re-level, Maximum/Range untouched. With Function
-  // data the values re-convert (signed dB only under DB)
-  // and Y min/max/range become the exact converted range.
-  // Returns true when it re-leveled.
+  // YAxis Scale radio, DLL v11 behavior: Maximum/Range/ticks
+  // convert from the canonical linear interval in every mode
+  // (plain and Function data alike), the number format
+  // switches with the scale (Fixed for DB, Engineering
+  // otherwise), and Function data re-converts/re-levels.
+  // Returns true; the caller rebuilds the Y page so the
+  // converted fields and unit labels show at once.
   function onYScaleChange(v) {
+    yCanonInit();
     props.yAxis.scale = v;
-    if (!functionMode) return false;
-    props.yAxis.manual = false;
-    computeHeights(0);
-    buildBuffer();
+    props.yAxis.format = v === "DB" ? "Fixed" : "Engineering";
+    yWriteDisplay();
+    if (functionMode) {
+      props.yAxis.manual = false;
+      computeHeights(0);
+      buildBuffer();
+    }
     return true;
   }
   function buildPropertySheet() {
@@ -2214,7 +2648,17 @@
       const row = inputRow(label || "DbReference", "text",
         formatRef(props.dbReference), { spellcheck: "false" },
         inp => num(inp, v => {
-          if (v > 0) { props.dbReference = v; syncDbRef(inp); }
+          if (v > 0 && v !== props.dbReference) {
+            yCanonInit();
+            props.dbReference = v; syncDbRef(inp);
+            // DBReference-only change re-references the dB
+            // Maximum from canonical state (DLL behavior);
+            // Function data also re-converts/re-levels.
+            yWriteDisplay();
+            if (functionMode && !props.yAxis.manual) {
+              computeHeights(0); buildBuffer();
+            }
+          }
         }));
       row.querySelector("input").classList.add("ag3d-dbref");
       return row;
@@ -2337,8 +2781,24 @@
         v => { props.axisConvert = v; }),
       checkRow("TopView Mode", props.topViewMode, v => {
         props.topViewMode = v;
-        if (v) { sheetState.prevElevation = elevation; elevation = 90; }
-        else elevation = sheetState.prevElevation;
+        if (v) {
+          // Axis-aligned fitted top view: azimuth 0 (X right,
+          // Z up), zoom 1 so computeLayout fills the canvas
+          // under the title, no pan. Previous view is kept
+          // whole so unchecking returns to it exactly.
+          sheetState.prevView = { azimuth: azimuth,
+            elevation: elevation, zoom: zoom,
+            panX: panX, panY: panY };
+          azimuth = 0; elevation = 90; zoom = 1;
+          panX = 0; panY = 0;
+        } else if (sheetState.prevView) {
+          azimuth = sheetState.prevView.azimuth;
+          elevation = sheetState.prevView.elevation;
+          zoom = sheetState.prevView.zoom;
+          panX = sheetState.prevView.panX;
+          panY = sheetState.prevView.panY;
+          sheetState.prevView = null;
+        }
       })));
     genRight.appendChild(inputRow("Axis Info Font Size", "number",
       props.axisFontSize, {min:6,max:24},
@@ -2366,12 +2826,24 @@
         return wrap;
       };
       left.appendChild(valueRow("Maximum", cfg.max,
-        suffix(name === "Y" ? cfg.unit + " Pa" : cfg.unit),
-        v => { cfg.max = v; cfg.manual = true; }));
+        suffix(name === "Y" ? yUnitLabels().max : cfg.unit),
+        v => {
+          cfg.max = v; cfg.manual = true;
+          if (name === "Y") {
+            if (cfg.scale === "Linear") cfg.min = v - cfg.range;
+            yReadDisplay(); yWriteDisplay();
+          }
+        }));
       if (name === "Y") {
+        const rangeSuffix = el("span", "ag3d-unit-Y-range",
+                               yUnitLabels().range);
         left.appendChild(valueRow("Range", cfg.range,
-          el("span", null, "dB"),
-          v => { cfg.range = v; cfg.manual = true; }));
+          rangeSuffix,
+          v => {
+            cfg.range = v; cfg.manual = true;
+            if (cfg.scale === "Linear") cfg.min = cfg.max - v;
+            yReadDisplay(); yWriteDisplay();
+          }));
         const dbRow = above(dbRefRow("DBReference"));
         dbRow.appendChild(el("span", null, "Pa"));
         left.appendChild(dbRow);
@@ -2385,9 +2857,9 @@
                      : ["Linear","Logarithmic","CPB"],
         cfg.scale, v => {
           if (name === "Y") {
-            // DLL: plain data -> no change at all; Function
-            // data -> re-convert and re-level (fields then
-            // refresh to the new Maximum/Range).
+            // DLL v11: fields convert from the canonical
+            // interval; rebuild so Maximum/Range and the
+            // unit labels show the converted values.
             if (onYScaleChange(v)) {
               sheetState.dirty = true;
               rebuildSheet("YAxis");
@@ -2410,8 +2882,13 @@
           document.querySelectorAll(".ag3d-unit-" + name)
             .forEach(sp => {
               sp.textContent = name === "Y"
-                ? cfg.unit + " Pa" : cfg.unit;
+                ? yUnitLabels().max : cfg.unit;
             });
+          if (name === "Y")
+            document.querySelectorAll(".ag3d-unit-Y-range")
+              .forEach(sp => {
+                sp.textContent = yUnitLabels().range;
+              });
         });
       return { left, right, unitRow };
     }
@@ -2440,12 +2917,19 @@
     {
       const { right, unitRow } = axisPage(pages.YAxis, props.yAxis, "Y");
       const auto = mode => () => {
-        props.yAxis.manual = false;
-        if (mode === "Max") { props.yAxis.manual = true;
-          props.yAxis.max = yHi; props.yAxis.range = yHi - yLo; }
-        if (mode === "MinMax") { props.yAxis.manual = true;
-          props.yAxis.max = yHi; props.yAxis.min = yLo;
-          props.yAxis.range = yHi - yLo; }
+        // DLL AutoScale: Plain/InputRange re-level exactly to
+        // the data and clear the manual latch; Max/MinMax
+        // latch the current canonical interval as manual.
+        if (mode === "Max" || mode === "MinMax") {
+          yCanonInit();
+          props.yAxis.manual = true;
+          yWriteDisplay();
+        } else {
+          props.yAxis.manual = false;
+          plainSurfaceActive = false;
+          computeHeights(0);
+          buildBuffer();
+        }
         rebuildSheet("YAxis");
       };
       right.appendChild(buttonRow([["AutoScale", auto("Plain")]]));
@@ -2564,10 +3048,12 @@
     }
     pLeft.appendChild(planeList);
     pLeft.appendChild(buttonRow([["Default", () => {
-      props.planes = { Front:defaultPlane(false),
-        Back:defaultPlane(true), Left:defaultPlane(true),
-        Right:defaultPlane(true), Top:defaultPlane(false),
-        Bottom:defaultPlane(true) };
+      props.planes = { Front:defaultPlane(false,"Front"),
+        Back:defaultPlane(true,"Back"),
+        Left:defaultPlane(true,"Left"),
+        Right:defaultPlane(true,"Right"),
+        Top:defaultPlane(false,"Top"),
+        Bottom:defaultPlane(true,"Bottom") };
       for (const name in planeTex) delete planeTex[name];
       rebuildSheet("Plane");
     }]]));
@@ -2610,10 +3096,15 @@
         target.textureName = f.name;
         target.texture = true;
         target.visible = true;
-        // A near wall (Front/Top) would hide the surface
-        // behind an opaque bitmap; start translucent so
-        // the Alpha slider is in effect right away.
-        target.transparent = true;
+        // DLL Load Bitmap only sets the texture; the plane
+        // stays near-opaque (0.92) so the photo reads
+        // clearly. For the contour-over-photo look the
+        // surface itself blends: enable Blending on the
+        // graph items (Alpha 125 default), as in the DLL
+        // screen the user compares against. The user can
+        // turn Blending off again on the Graph3D page.
+        target.transparent = false;
+        for (const gi of props.graphItems) gi.blending = true;
         URL.revokeObjectURL(url);
         rebuildSheet("Plane");
       };
@@ -2807,14 +3298,31 @@
   }
   function init() {
     canvas = document.getElementById("gl");
-    gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
+    gl = canvas.getContext("webgl2",
+      { preserveDrawingBuffer: true, antialias: true });
     if (!gl) { document.body.textContent = "WebGL2 not available"; return; }
     prog = makeProgram(
       "#version 300 es\nlayout(location=0) in vec3 p;\n"
-      + "layout(location=1) in vec4 c;\nuniform mat4 m;\nout vec4 vc;\n"
-      + "void main(){ vc=c; gl_Position=m*vec4(p,1.0); }",
-      "#version 300 es\nprecision mediump float;\nin vec4 vc;\n"
-      + "out vec4 o;\nvoid main(){ o=vc; }");
+      + "layout(location=1) in vec4 c;\n"
+      + "layout(location=2) in vec4 inf;\n"
+      + "uniform mat4 m;\nout vec4 vc;\nout vec4 vi;\n"
+      + "void main(){ vc=c; vi=inf; gl_Position=m*vec4(p,1.0); }",
+      // Color ramp in the fragment shader: Color Flat
+      // quantizes the height fraction per pixel into discrete
+      // bands (DLL band texture, GL_NEAREST), Smooth keeps
+      // the continuous ramp. No contour lines are drawn.
+      "#version 300 es\nprecision mediump float;\n"
+      + "in vec4 vc;\nin vec4 vi;\nout vec4 o;\n"
+      // DLL jet palette, same formula as the contour
+      // texture: dark blue to dark red.
+      + "vec3 ramp(float t){ float x=clamp(t,0.,1.);\n"
+      + " return clamp(vec3(1.5-abs(4.*x-3.),"
+      + "1.5-abs(4.*x-2.),1.5-abs(4.*x-1.)),0.,1.); }\n"
+      + "void main(){\n"
+      + " if(vi.z>0.5){ float t=clamp(vi.x,0.,1.);\n"
+      + "  if(vi.y>1.5) t=(min(vi.y-1.,floor(t*vi.y))+0.5)/vi.y;\n"
+      + "  o=vec4(min(ramp(t)*vi.w,vec3(1.)),vc.a); }\n"
+      + " else o=vc; }");
     mvpLoc = gl.getUniformLocation(prog, "m");
     texProg = makeProgram(
       "#version 300 es\nlayout(location=0) in vec3 p;\n"
@@ -2934,8 +3442,19 @@
              anyPlaneTexture, planeTex,
              serializeState, applySavedState, mergeProps,
              buildBuffer, computeHeights, yFraction, yAxisTitle,
-             yAxisTicks, onYScaleChange, encodePlaneImage,
+             yAxisTicks, onYScaleChange, yUnitLabels,
+             yCanon, GRAPH_TYPES, migrateGraphType,
+             encodePlaneImage,
              restorePlaneImages,
+             getWaves: () => waves.map(w => Object.assign({}, w)),
+             getWaveClock: () => waveClock,
+             getSurfRange: () => ({ lo: surfLo, hi: surfHi }),
+             colorFor, vertexLight, computeEyeNormals,
+             alphaOfItem: item => (item && item.blending
+               ? Math.max(0, Math.min(255,
+                   item.alpha == null ? 125 : item.alpha)) / 255
+               : 1),
+             vertex,
              setFunctionMode: v => { functionMode = !!v; },
              getFunctionMode: () => functionMode,
              getYRange: () => ({ lo: yLo, hi: yHi, ticks: yTicks }),

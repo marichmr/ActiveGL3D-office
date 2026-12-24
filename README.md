@@ -16,3 +16,6 @@ Hosted with GitHub Pages: https://marichmr.github.io/ActiveGL3D-office/
 
 Word does not support content add-ins; use the task pane manifest in Word
 and insert a snapshot image into the document.
+
+Add-in version: v14 (2026-12-24). Includes DLL v11-v16 property/scale/color-band
+updates and TopView fill mode.
