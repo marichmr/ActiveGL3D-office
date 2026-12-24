@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ActiveGL3D Graph</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<style>
+  html, body { margin:0; height:100%; font-family:Segoe UI, sans-serif; }
+  #title { padding:6px 10px; font-size:14px; font-weight:600; }
+  #subtitle { padding:0 10px 4px; font-size:12px; color:#444; }
+  #gl { width:100%; height:calc(100% - 130px); display:block; outline:none; }
+  #cursorInfo { padding:2px 10px; font-size:12px; min-height:16px; }
+  button { margin:6px 10px; padding:6px 12px; }
+</style>
+</head>
+<body>
+<div id="title">Autospectrum (Vibration 1)</div>
+<div id="subtitle">Working: Input: Run-up: FFT Analyzer</div>
+<canvas id="gl"></canvas>
+<div id="cursorInfo"></div>
+<button id="insertBtn">Insert snapshot into document</button>
+<script src="graph.js"></script>
+<script>
+  function insertSnapshot() {
+    var canvas = ActiveGL3D.canvas();
+    var base64 = canvas.toDataURL("image/png").split(",")[1];
+    if (window.Office && Office.context && Office.context.document) {
+      Office.context.document.setSelectedDataAsync(base64,
+        { coercionType: Office.CoercionType.Image },
+        function (r) {
+          if (r.status !== Office.AsyncResultStatus.Succeeded)
+            console.error(r.error.message);
+        });
+    }
+  }
+  document.getElementById("insertBtn").addEventListener("click", insertSnapshot);
+  if (window.Office) Office.onReady(function () { ActiveGL3D.init(); });
+  else ActiveGL3D.init();
+</script>
+</body>
+</html>

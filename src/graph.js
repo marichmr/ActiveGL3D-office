@@ -1,0 +1,2947 @@
+// ActiveGL3D Office add-in v9: WebGL2 demo renderer with
+// axis info panels and the full nine-page property sheet
+// (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
+// Cursor, Color), following the original DLL pages.
+//
+// Stage 1 interaction is kept identical to the DLL demo: up to
+// 5 random waves, drag rotate, wheel zoom, Space pause,
+// Ctrl+click pick with profile cursor lines, arrow-key cursor
+// fine adjust (Shift = 10 cells), F toggles the complex
+// Function demo surface. Stage 2 adds:
+//  * Axis info, following the original DrawAxis(): one texture
+//    sheet per axis (tick values + axis title drawn on an
+//    offscreen canvas), shown on a screen-space quad attached
+//    to the silhouette cube edge of that axis, so it always
+//    faces the viewer and the transparent background never
+//    covers the surface. X sits below, Z on the right face,
+//    Y vertical; the panels move to the visible side while
+//    rotating, and the Y panel hides when its projected edge
+//    is shorter than 72 px (DLL rule, scaled by axis font).
+//  * A property sheet opened by right-click or the Properties
+//    button. Function page settings convert the complex demo
+//    data with the original AvissFunctionEx math (Coordinate,
+//    Spectral Unit, Acoustic Weighting, jw Weighting,
+//    DbReference) and the Y level follows immediately; any
+//    Function change switches to the Function demo so the
+//    effect is visible. General (title/subtitle, axis font
+//    size, Color Number) and Graph3D (Flat/Smooth color mode,
+//    Mesh) main items are wired the same way.
+// v5 fixes the plane bitmap (per-plane position, depth test,
+// Alpha, upload only on change) and rebuilds the sheet layout
+// after the original pages / DLL v10 dialog: two tab rows,
+// OK/Cancel/Apply with Cancel reverting to the open-time
+// snapshot, and left/right columns on every page.
+// v6 fixes the axis-info placement (projection reserves
+// margins so panels and the lower-left axis arrow stay inside
+// the canvas, sheet glyphs keep their aspect and are never
+// mirrored), blends a loaded plane texture under a
+// semi-transparent surface, draws the coordinate triad in
+// screen space at the lower left, stabilizes the Y autoscale,
+// and persists property-sheet changes on Apply/OK (Office
+// document settings, localStorage fallback).
+// v7 shrinks the coordinate triad to one third and makes the
+// YAxis Linear/Logarithmic/DB scale switch actually convert
+// the Function data (DB only under the DB scale, as in DLL
+// v10 rebuild_function_surface), re-leveling the Y axis on a
+// scale change; the draw loop also survives a frame error
+// instead of freezing.
+// v8 persists plane bitmaps with the document (downscaled
+// data URL in the document settings, restored on reopen)
+// and matches the DLL Y-scale behavior exactly: with plain
+// surface data a Linear/Logarithmic/DB switch changes
+// nothing (DLL rebuild_function_surface returns false when
+// no Function is stored, so the surface and Y range stay);
+// only with Function data does it re-convert (signed dB
+// only under DB) and re-level Y to the exact converted
+// min/max, with the DLL four-tick panel (DB fractions
+// 0/.42/.7325/1, geometric ticks under Logarithmic, surface
+// heights always normalized linearly).
+// v9 brightens the coordinate triad (DLL GL_LIGHT0 position
+// is on the viewer side, z negative), keeps the Y panel
+// title/ticks in step with the saved Y scale (the wave demo
+// panel follows the axis scale/range like the DLL panel,
+// while surface heights keep their own normalization), and
+// zooms about the fitted graph center so the graph, axis
+// panels and triad stay registered while zooming.
+// The C++ core port (wasm/) will replace this renderer later;
+// the interaction model and property semantics are kept
+// identical on purpose.
+(function () {
+  "use strict";
+  const NX = 81, NZ = 81;
+  const X_MAX = 200;              // Hz
+  const Z_MIN = 1000, Z_MAX = 4000; // RPM
+  const X_DELTA = X_MAX / (NX - 1); // FFT line spacing, Hz
+
+  // Property sheet state. Defaults keep the stage 1 F-key demo
+  // (magnitude) recognizable; the DLL Function page itself
+  // defaults to Real / RMS / None / (jw)^0.
+  const GRAPH_TYPES = ["ContourLineCeil","ContourLineFloor",
+    "ContourLine3D","ContourMapFlatCeil","ContourMapFlatFloor",
+    "ContourMapSmoothCeil","ContourMapSmoothFloor",
+    "ContourSurfaceFlat","ContourSurfaceSmooth","Mesh",
+    "MeshNoHiddenLine","MonoSurfaceFlat","MonoSurfaceSmooth",
+    "ColorSurfaceFlat","ColorSurfaceSmooth","LandScape",
+    "Waterfall","WaterfallNoHiddenLine","VectorCeil",
+    "VectorFloor","Vector3D","Bar","Complex"];
+  function defaultGraphItem() {
+    return { title:"Gabor representation - Gabor - Input",
+      visible:true, graphType:"ContourSurfaceSmooth",
+      light:true, lightX:20, lightY:20, lightZ:-20,
+      blending:false, antialiasing:false, colorMode:"Smooth",
+      color:"#ff00ff", ambient:100, diffuse:200, alpha:125,
+      phong:false, mesh:false };
+  }
+  function defaultPlane(visible) {
+    return { visible:visible, transparent:false, alpha:125,
+      texture:false, textureName:"", flipH:false, flipV:false,
+      rotate:0, gridStyle:"Solid", gridWidth:1,
+      gridColor:"#00ff00", color:"#ffc0c0" };
+  }
+  function defaultAxis(min,max,unit) {
+    return { min:min, max:max, unit:unit, visible:true,
+      scale:"Linear", format:"Engineering", precision:4,
+      selection:"Nominal Value", manual:false };
+  }
+  const props = {
+    coordinate: "Magnitude", spectral: "RMS", acoustic: "None",
+    jw: 0, dbReference: 2e-5,
+    functionName: "Gabor representation - Gabor - Input",
+    functionVisible: true, compareMode: false,
+    graphType: "ContourSurfaceSmooth",
+    title: "Autospectrum (Vibration 1)",
+    subtitle: "Working: Input: Run-up: FFT Analyzer",
+    titleVisible:true, subtitleVisible:true,
+    titleFontSize:10, subtitleFontSize:10,
+    axisFontSize: 10, colorNumber: 32,
+    colorMode: "Smooth", mesh: false,
+    colorTableVisible:false, colorTableWidth:70,
+    objectHeight:1.0, imageWidth:640, imageHeight:480,
+    copyFileKind:"Bitmapfile", bitmapDpi:300,
+    axisArrowVisible:true, memorySaveMode:false,
+    axisConvert:true, topViewMode:false,
+    transformMode:"Rotation",
+    xAxis: defaultAxis(0,200,"Hz"),
+    yAxis: Object.assign(defaultAxis(-58.64,21.36,"dB/20.00u"),
+      { scale:"DB", format:"Fixed", range:80 }),
+    zAxis: defaultAxis(1000,4000,"RPM"),
+    xAxisViewMode:"NONE",
+    graphItems:[defaultGraphItem()], activeGraph:0,
+    planes:{ Front:defaultPlane(false), Back:defaultPlane(true),
+      Left:defaultPlane(true), Right:defaultPlane(true),
+      Top:defaultPlane(false), Bottom:defaultPlane(true) },
+    autoYZ:true, selectedPlane:"Front",
+    cursors:{ X:{visible:true,style:"Solid"},
+      Z:{visible:true,style:"Solid"},
+      Add:{visible:false,style:"Solid"} },
+    cursorInfo:false, viewAllData:false,
+    cursorItems:{ indices:false, values:true, deltaMax:false,
+      deltaMin:false, maximum:false, minimum:false,
+      reverberation:false },
+    graphInfoVisible:false, graphInfo:"",
+    cursorInfoWidth:1, autoCursorView:false,
+    colors:{ controlBack:"#ffffff", graphBack:"#ffffff",
+      graphLine:"#595959", xCursor:"#ffffff",
+      yCursor:"#ffff00", addCursor:"#00ffff",
+      titleFont:"#000000", title1Font:"#000000",
+      xAxisFont:"#1a1a1a", yAxisFont:"#1a1a1a",
+      zAxisFont:"#1a1a1a" }
+  };
+
+  let canvas, gl, prog, mvpLoc, texProg, texLoc, texAlphaLoc;
+  // Original SetDefaultView(): XAngle -70, YAngle 10, i.e.
+  // azimuth = -YAngle = -10, elevation = -XAngle = 70. At this
+  // view X is below, Z on the right face, Y vertical at left.
+  let azimuth = -10, elevation = 70, zoom = 1.0;
+  let paused = false, functionMode = false;
+  let heights = new Float32Array(NX * NZ);
+  let waves = [];
+  let cursor = null; // {i, j}
+  let lastPanels = []; let panX=0, panY=0;
+  // Loaded plane bitmaps, one per plane name:
+  // { img, glTex, dirty }. dirty means the image changed
+  // since the last upload; steady frames never re-upload.
+  const planeTex = {};
+  let startTime = 0, pauseAccum = 0, pauseStart = 0;
+  let yLo = -1, yHi = 1, yTicks = [-1, -0.5, 0, 0.5, 1];
+  let surfLo = -1, surfHi = 1; // surface normalization range
+  const axisTex = [null, null, null]; // {tex, key} for X, Y, Z
+
+  // ---- Function conversion (original AvissFunctionEx) -------
+  // CPB acoustic weighting tables, copied value for value from
+  // wasm/aviss_function.cpp (the original avdtob tables).
+  const CPB_FREQ = [0.1, 0.125, 0.16, 0.2, 0.25, 0.315, 0.4, 0.5, 0.63, 0.8, 1, 1.25,
+    1.6, 2, 2.5, 3.15, 4, 5, 6.3, 8, 10, 12.5, 16, 20, 25, 31.5, 40, 50,
+    63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250,
+    1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000,
+    20000, 25600];
+  const CPB_TABLES = {
+    A: [3.73278E-12, 9.11310E-12, 2.44622E-11, 5.97199E-11, 1.45794E-10,
+    3.67436E-10, 9.55247E-10, 2.33165E-09, 5.87477E-09, 1.52663E-08,
+    3.72392E-08, 9.07940E-08, 2.43143E-07, 5.91577E-07, 1.43659E-06,
+    3.58970E-06, 9.20246E-06, 2.20082E-05, 5.36804E-05, 1.32488E-04,
+    3.00776E-04, 6.61551E-04, 1.50895E-03, 3.02174E-03, 5.74071E-03,
+    1.05572E-02, 1.87511E-02, 3.06367E-02, 4.88482E-02, 7.58762E-02,
+    1.10342E-01, 1.55062E-01, 2.17658E-01, 2.86838E-01, 3.68340E-01,
+    4.65374E-01, 5.77159E-01, 6.88020E-01, 8.02728E-01, 9.12557E-01,
+    1.00000E+00, 1.06859E+00, 1.12113E+00, 1.14838E+00, 1.15759E+00,
+    1.14839E+00, 1.11741E+00, 1.06604E+00, 9.86967E-01, 8.76546E-01,
+    7.50902E-01, 6.13068E-01, 4.62333E-01, 3.41163E-01, 2.32896E-01],
+    B: [1.51602E-08, 2.96093E-08, 6.20939E-08, 1.21273E-07, 2.36850E-07,
+    4.73747E-07, 9.69910E-07, 1.89394E-06, 3.78730E-06, 7.75044E-06,
+    1.51247E-05, 2.95010E-05, 6.17223E-05, 1.20143E-04, 2.33417E-04,
+    4.62940E-04, 9.34727E-04, 1.78875E-03, 3.46389E-03, 6.73642E-03,
+    1.22450E-02, 2.15749E-02, 3.85363E-02, 6.19431E-02, 9.46256E-02,
+    1.39225E-01, 1.97211E-01, 2.62255E-01, 3.40261E-01, 4.30884E-01,
+    5.21926E-01, 6.14692E-01, 7.12503E-01, 7.90580E-01, 8.55053E-01,
+    9.06422E-01, 9.44479E-01, 9.68773E-01, 9.85218E-01, 9.95331E-01,
+    1.00000E+00, 1.00084E+00, 9.97434E-01, 9.89816E-01, 9.76596E-01,
+    9.54738E-01, 9.19994E-01, 8.72619E-01, 8.04781E-01, 7.12949E-01,
+    6.09850E-01, 4.97434E-01, 3.74882E-01, 2.76528E-01, 1.88724E-01],
+    C: [2.37327E-05, 3.70818E-05, 6.07538E-05, 9.49238E-05, 1.48312E-04,
+    2.35439E-04, 3.79590E-04, 5.92984E-04, 9.41093E-04, 1.51664E-03,
+    2.36775E-03, 3.69473E-03, 6.03928E-03, 9.40465E-03, 1.46180E-02,
+    2.30113E-02, 3.65936E-02, 5.60323E-02, 8.61408E-02, 1.31987E-01,
+    1.92072E-01, 2.71036E-01, 3.78960E-01, 4.88691E-01, 5.99856E-01,
+    7.05444E-01, 7.96012E-01, 8.60981E-01, 9.09839E-01, 9.44479E-01,
+    9.66079E-01, 9.80411E-01, 9.90556E-01, 9.96301E-01, 9.99938E-01,
+    1.00219E+00, 1.00340E+00, 1.00376E+00, 1.00339E+00, 1.00217E+00,
+    1.00000E+00, 9.96415E-01, 9.89956E-01, 9.80687E-01, 9.66492E-01,
+    9.44159E-01, 9.09364E-01, 8.62293E-01, 7.95110E-01, 7.04297E-01,
+    6.02408E-01, 4.91340E-01, 3.70278E-01, 2.73128E-01, 1.86401E-01],
+    D: [4.66511E-04, 5.83138E-04, 7.46415E-04, 9.33021E-04, 1.16628E-03,
+    1.46951E-03, 1.86604E-03, 2.33256E-03, 2.93901E-03, 3.73207E-03,
+    4.66507E-03, 5.83133E-03, 7.46402E-03, 9.32995E-03, 1.16623E-02,
+    1.46940E-02, 1.86583E-02, 2.33214E-02, 2.93819E-02, 3.73040E-02,
+    4.66185E-02, 5.82496E-02, 7.45074E-02, 9.30400E-02, 1.16117E-01,
+    1.45932E-01, 1.84529E-01, 2.29237E-01, 2.85965E-01, 3.57296E-01,
+    4.36351E-01, 5.26816E-01, 6.36714E-01, 7.38384E-01, 8.32755E-01,
+    9.10964E-01, 9.59132E-01, 9.68478E-01, 9.48410E-01, 9.32103E-01,
+    1.00000E+00, 1.24752E+00, 1.78836E+00, 2.49741E+00, 3.28051E+00,
+    3.77688E+00, 3.59088E+00, 3.02393E+00, 2.40687E+00, 1.87569E+00,
+    1.48544E+00, 1.17906E+00, 9.15612E-01, 7.29866E-01, 5.68748E-01]
+  };
+  function acousticWeighting(kind, freq) {
+    // None and L apply no weighting, as the original.
+    const table = CPB_TABLES[kind];
+    if (!table) return 1;
+    if (freq < CPB_FREQ[0]) return 0;
+    const last = CPB_FREQ.length - 1;
+    if (freq >= CPB_FREQ[last]) return table[last];
+    for (let i = 0; i <= last; i++) {
+      if (freq === CPB_FREQ[i]) return table[i];
+      if (freq < CPB_FREQ[i]) {
+        // Original EstimateValue(): linear interpolation.
+        const x1 = CPB_FREQ[i - 1], x2 = CPB_FREQ[i];
+        return table[i - 1]
+          + (table[i] - table[i - 1]) / (x2 - x1) * (freq - x1);
+      }
+    }
+    return table[last];
+  }
+  // Convert one complex sample to its display value, in the
+  // original GetYAxisValue() order: Coordinate, SpectralUnit,
+  // AcousticWeighting, JwWeighting; phase returns right after
+  // the coordinate step. Stored samples are power values, so
+  // the spectral step takes the square root (density units
+  // also divide by the line bandwidth) and the power-like
+  // units (PWR/PSD/ESD) are squared back at the end, keeping
+  // the sign. The result is then shown as signed dB against
+  // DbReference, matching the core's dB Y scale. Returns NaN
+  // where the original reported a non-success result (zero
+  // under dB, 1/(jw)^n at 0 Hz); the caller substitutes the
+  // finite minimum, as the core does. Under a Linear or
+  // Logarithmic Y scale the linear value is returned as-is.
+  function convertValue(re, im, freq, p) {
+    let value;
+    if (p.coordinate === "Magnitude") {
+      value = Math.hypot(re, im);
+    } else if (p.coordinate === "Phase") {
+      // Original: atan(im/re) in degrees, 0 when re is 0.
+      return re === 0 ? 0 : Math.atan(im / re) * 180 / Math.PI;
+    } else if (p.coordinate === "Imaginary") {
+      value = im;
+    } else {
+      // Real, and Nyquist: the original coordinate step
+      // returns the real part for cNyquist.
+      value = re;
+    }
+    // Spectral unit (FFT data, NBW = 1).
+    const minus = value < 0;
+    const density = !(p.spectral === "PWR" || p.spectral === "RMS");
+    let v = Math.sqrt(Math.abs(value)
+      / (density ? X_DELTA : 1));
+    if (minus) v = -v;
+    // Acoustic weighting.
+    v *= acousticWeighting(p.acoustic, freq);
+    // jw weighting: multiply by (j*omega)^n magnitude.
+    if (p.jw !== 0) {
+      if (freq === 0) {
+        if (p.jw < 0) return NaN;
+        v = 0;
+      } else {
+        v *= Math.pow(2 * Math.PI * freq, p.jw);
+      }
+    }
+    // Square back for power-like units, keeping the sign.
+    if (p.spectral !== "RMS" && p.spectral !== "RSD") {
+      v = v < 0 ? -v * v : v * v;
+    }
+    // Signed dB against the reference (original GetDbValue),
+    // only under the DB Y scale: DLL v10 db_display is
+    // scale_type == astDB && coordinate != Phase, otherwise
+    // the linear converted value is displayed. A missing
+    // yAxis (headless callers) keeps the old dB behavior.
+    const dbDisplay = !p.yAxis || p.yAxis.scale === "DB";
+    if (!dbDisplay || !(p.dbReference > 0)) return v;
+    if (v === 0) return NaN;
+    const db = 20 * Math.log10(Math.abs(v) / p.dbReference);
+    return v < 0 ? -db : db;
+  }
+  function complexDemo(i, j) {
+    const fx = i / (NX - 1) * 4, fz = j / (NZ - 1);
+    const re = Math.exp(-Math.pow(fx - 1.2, 2) * 2) * (1 - fz * 0.6)
+             + 0.6 * Math.exp(-Math.pow(fx - 2.8, 2) * 3) * fz;
+    const im = 0.5 * Math.sin(fx * 3) * Math.exp(-fz * 2);
+    return [re, im];
+  }
+
+  // ---- Demo data --------------------------------------------
+  function spawnWave(t) {
+    return {
+      x: 0.15 + Math.random() * 0.7, z: 0.15 + Math.random() * 0.7,
+      scale: 0.35 + Math.random() * 1.55,
+      amp: 0.30 + Math.random() * 0.65,
+      speed: 9 + Math.random() * 5,
+      phase: Math.random() * Math.PI * 2,
+      born: t, life: 6 + Math.random() * 6
+    };
+  }
+  function computeHeights(t) {
+    if (functionMode) {
+      let vmin = Infinity;
+      for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
+        const c = complexDemo(i, j);
+        const v = convertValue(c[0], c[1],
+                               i / (NX - 1) * X_MAX, props);
+        heights[j * NX + i] = v;
+        if (isFinite(v) && v < vmin) vmin = v;
+      }
+      if (!isFinite(vmin)) vmin = 0;
+      for (let k = 0; k < heights.length; k++)
+        if (!isFinite(heights[k])) heights[k] = vmin;
+      return;
+    }
+    waves = waves.filter(w => t - w.born < w.life);
+    while (waves.length < 5) waves.push(spawnWave(t));
+    for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
+      const x = i / (NX - 1), z = j / (NZ - 1);
+      let h = 0;
+      for (const w of waves) {
+        const dx = x - w.x, dz = z - w.z;
+        const r = Math.hypot(dx, dz);
+        const age = t - w.born;
+        const fade = Math.min(1, age / 1.2) * Math.min(1, (w.life - age) / 1.5);
+        const sigma = 0.16 * w.scale;
+        h += w.amp * fade * Math.exp(-(r * r) / (2 * sigma * sigma))
+           * Math.sin(w.speed * t - r * (14 / w.scale) + w.phase);
+      }
+      heights[j * NX + i] = h;
+    }
+  }
+
+  // ---- Axis tick formatting / Y range -----------------------
+  // Engineering labels as in the core: three significant
+  // figures, thousands with a k suffix (1.0k .. 4.0k), zero
+  // as 0.00.
+  function formatTick(v, axis) {
+    if (!isFinite(v)) return "";
+    if (axis) {
+      const prec = axis.precision || 4;
+      if (axis.format === "Fixed") return v.toFixed(Math.max(0, prec - 2));
+      if (axis.format === "Scientific") return v.toExponential(Math.max(0, prec - 1));
+    }
+    if (v === 0) return "0.00";
+    const a = Math.abs(v);
+    if (a >= 1000) {
+      const kv = v / 1000;
+      let dec = 3 - Math.floor(Math.log10(Math.abs(kv)));
+      dec = Math.max(0, Math.min(4, dec));
+      let s = kv.toFixed(dec);
+      if (s.indexOf(".") >= 0)
+        s = s.replace(/0+$/, "").replace(/\.$/, ".0");
+      return s + "k";
+    }
+    if (a < 0.01) return v.toPrecision(4);
+    let dec = 2 - Math.floor(Math.log10(a)); // 50.0 / 200 / -58.6
+    dec = Math.max(0, Math.min(6, dec));
+    return v.toFixed(dec);
+  }
+  function formatRef(r) {
+    if (r >= 0.01 && r < 10000) return String(r);
+    const e = Math.floor(Math.log10(r));
+    const m = r / Math.pow(10, e);
+    return (Math.round(m * 1000) / 1000) + "e" + e;
+  }
+  // Round the data range outward to a 1/2/2.5/5 step with
+  // four to six ticks, so lo/hi bracket the data and every
+  // tick sits inside [lo, hi].
+  function niceStep(span, target) {
+    if (!isFinite(span) || !(span > 0)) return 1;
+    const raw = span / Math.max(1, target || 4);
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    for (const m of [1, 2, 2.5, 5, 10])
+      if (raw <= m * mag * 1.0000001) return m * mag;
+    return 10 * mag;
+  }
+  function niceRange(min, max) {
+    if (!isFinite(min)) min = 0;
+    if (!isFinite(max) || !(max > min)) max = min + 1;
+    let step = niceStep(max - min, 4);
+    let lo = Math.floor(min / step) * step;
+    let hi = Math.ceil(max / step) * step;
+    for (let guard = 0; guard < 64 && (hi - lo) / step > 5;
+         guard++) {
+      step = niceStep(step * 5.5, 4);
+      lo = Math.floor(min / step) * step;
+      hi = Math.ceil(max / step) * step;
+    }
+    if (hi <= lo) hi = lo + step;
+    const ticks = [];
+    const n = Math.round((hi - lo) / step);
+    for (let k = 0; k <= n; k++)
+      ticks.push(Math.round((lo + k * step) / step) * step);
+    return { lo, hi, ticks, step };
+  }
+  // Manual Y range: nice ticks strictly inside [lo, hi], so
+  // no label falls outside the cube edge. Falls back to the
+  // endpoints when the span holds no nice step.
+  function manualTicks(lo, hi) {
+    if (!(hi > lo)) return [lo, hi];
+    const step = niceStep(hi - lo, 4);
+    const first = Math.ceil(lo / step - 1e-9);
+    const last = Math.floor(hi / step + 1e-9);
+    if (last - first < 1 || last - first > 20) return [lo, hi];
+    const ticks = [];
+    for (let k = first; k <= last; k++)
+      ticks.push(Math.round(k * step / step) * step);
+    return ticks;
+  }
+  // Wave demo: fixed Y range. The five waves sum to well
+  // under +/-2.5, so the surface keeps a constant scale
+  // instead of jumping whenever a wave spawns or dies.
+  const WAVE_Y = { lo: -2.5, hi: 2.5, ticks: [-2, -1, 0, 1, 2] };
+  function yAxisTitle() {
+    if (functionMode && props.coordinate === "Phase")
+      return "YAxis[deg]";
+    // Title follows the checked scale: DB shows the dB
+    // reference title even for plain (wave) data, as the
+    // DLL panel title does; Linear/Logarithmic is plain.
+    if (props.yAxis.scale !== "DB") return "YAxis";
+    // DLL panel title is the axis title text, unchanged by
+    // the Linear/Logarithmic/DB scale selection.
+    if (!(props.dbReference > 0)) return "YAxis";
+    return "YAxis dB/" + formatRef(props.dbReference) + " [m/s2]";
+  }
+  // DLL Y panel ticks: tick_count 4 over [lo, hi]. DB uses
+  // the original label fractions of the range, Logarithmic
+  // is geometric (linear when lo is not positive), Linear
+  // is evenly spaced.
+  function yAxisTicks(lo, hi) {
+    if (!(hi > lo)) return [lo, hi];
+    if (props.yAxis.scale === "DB")
+      return [0, 0.42, 0.7325, 1].map(f => lo + (hi - lo) * f);
+    if (props.yAxis.scale === "Logarithmic" && lo > 0)
+      return [0, 1, 2, 3].map(k => lo * Math.pow(hi / lo, k / 3));
+    return [0, 1, 2, 3].map(k => lo + (hi - lo) * k / 3);
+  }
+
+  // ---- Projection -------------------------------------------
+  // M = Rx(-elevation) * Ry(-azimuth), orthographic, unit cube
+  // (x: 0..200 Hz, y: value, z: 1000..4000 RPM, each -0.5..0.5).
+  // A layout {s, ox, oy} scales/offsets the cube in NDC so the
+  // cube plus its axis panels fit the canvas with margins
+  // (see computeLayout); pan offsets add on top.
+  let lastLayout = null;
+  function mvpFor(az, el, zm, aspect, layout) {
+    const a = az * Math.PI / 180, e = el * Math.PI / 180;
+    const cx = Math.cos(-e), sx = Math.sin(-e);
+    const cy = Math.cos(-a), sy = Math.sin(-a);
+    const lay = layout || lastLayout;
+    const s = lay ? lay.s * zm : 0.78 * zm;
+    // Zoom about the fitted graph center, not the cube
+    // origin: the fitted bbox center is offset from the
+    // origin (axis panels, triad reserve), so scaling the
+    // offsets about the origin made the whole graph drift
+    // sideways while zooming. DLL zoom likewise keeps the
+    // graph center fixed.
+    const cx0 = lay && lay.cx != null ? lay.cx : (lay ? lay.ox : 0);
+    const cy0 = lay && lay.cy != null ? lay.cy : (lay ? lay.oy : -0.05);
+    const ox = lay ? zm * lay.ox + (1 - zm) * cx0 : 0;
+    const oy = lay ? zm * lay.oy + (1 - zm) * cy0 : -0.05;
+    // column-major
+    return new Float32Array([
+      s * cy / aspect, s * sx * sy, -s * cx * sy, 0,
+      0, s * cx, s * sx, 0,
+      s * sy / aspect, -s * sx * cy, s * cx * cy, 0,
+      ox + panX, oy + panY, 0, 1
+    ]);
+  }
+  function projectFor(m, x, y, z, w, h) {
+    const px = m[0] * x + m[4] * y + m[8] * z + m[12];
+    const py = m[1] * x + m[5] * y + m[9] * z + m[13];
+    return [(px * 0.5 + 0.5) * w, (1 - (py * 0.5 + 0.5)) * h];
+  }
+  // Lower-left coordinate triad geometry (screen px). Radius
+  // is one third of the v6 size (tip about 18 px at normal
+  // sizes, was 54 px), shrunk on small canvases so it never
+  // clips. All triad proportions scale with the radius.
+  function arrowMetrics(w, h) {
+    const radius = Math.max(9, Math.min(18,
+      Math.min(w, h) * 0.11 / 3));
+    return { radius, ox: radius + 10, oy: h - radius - 10 };
+  }
+  // Fit layout at zoom 1: iterate scale/center until the cube
+  // corners and the visible axis-panel quads sit inside the
+  // canvas, reserving the lower-left corner for the axis
+  // arrow. Zoom and pan then expand/offset from this fit, so
+  // the default view never clips a panel (Y -2.00 included).
+  function computeLayout(az, el, w, h, fontSize, yInfo) {
+    let layout = { s: 0.78, ox: 0, oy: -0.05 };
+    if (!(w > 40 && h > 40)) return layout;
+    // Fit without pan: translation drags offset the fitted
+    // graph instead of being cancelled by the fit.
+    const savedPanX = panX, savedPanY = panY;
+    panX = 0; panY = 0;
+    try {
+      return computeLayoutFit(az, el, w, h, fontSize, yInfo,
+                              layout);
+    } finally {
+      panX = savedPanX; panY = savedPanY;
+    }
+  }
+  function computeLayoutFit(az, el, w, h, fontSize, yInfo,
+                            layout) {
+    const am = arrowMetrics(w, h);
+    const reserve = props.axisArrowVisible
+      ? { left: am.ox + am.radius * 0.25,
+          bottom: am.radius * 0.9 + 12, top: 8, right: 8 }
+      : { left: 8, bottom: 8, top: 8, right: 8 };
+    const availW = Math.max(40, w - reserve.left - reserve.right);
+    const availH = Math.max(40, h - reserve.top - reserve.bottom);
+    const H = 0.5 * (props.objectHeight || 1);
+    for (let iter = 0; iter < 10; iter++) {
+      const m = mvpFor(az, el, 1, w / h, layout);
+      let minX = Infinity, maxX = -Infinity;
+      let minY = Infinity, maxY = -Infinity;
+      const eat = pt => {
+        if (pt[0] < minX) minX = pt[0];
+        if (pt[0] > maxX) maxX = pt[0];
+        if (pt[1] < minY) minY = pt[1];
+        if (pt[1] > maxY) maxY = pt[1];
+      };
+      for (const y of [-H, H]) for (const z of [-0.5, 0.5])
+        for (const x of [-0.5, 0.5]) eat(projectFor(m, x, y, z, w, h));
+      const panels = computePanelsRaw(az, el, w, h, fontSize,
+                                     yInfo, layout, true);
+      for (const panel of panels)
+        if (!panel.hidden && panel.quad) panel.quad.forEach(eat);
+      const bw = Math.max(1, maxX - minX), bh = Math.max(1, maxY - minY);
+      const f = Math.min(availW / bw, availH / bh);
+      // Center the bbox in the available rect (px -> NDC).
+      // Scaling expands the bbox around the projected cube
+      // origin, not the bbox center, so account for that
+      // before computing the shift or the fit oscillates.
+      const wantCx = reserve.left + availW / 2;
+      const wantCy = reserve.top + availH / 2;
+      const originPx = [(layout.ox * 0.5 + 0.5) * w,
+                        (1 - (layout.oy * 0.5 + 0.5)) * h];
+      const scaledCx = originPx[0]
+        + f * ((minX + maxX) / 2 - originPx[0]);
+      const scaledCy = originPx[1]
+        + f * ((minY + maxY) / 2 - originPx[1]);
+      const dxPx = wantCx - scaledCx;
+      const dyPx = wantCy - scaledCy;
+      layout = {
+        s: layout.s * f,
+        ox: layout.ox + dxPx / w * 2,
+        oy: layout.oy - dyPx / h * 2,
+        // Fitted bbox center in NDC: the zoom pivot.
+        cx: wantCx / w * 2 - 1,
+        cy: 1 - wantCy / h * 2
+      };
+      if (Math.abs(f - 1) < 0.01
+          && Math.abs(dxPx) < 1 && Math.abs(dyPx) < 1) break;
+    }
+    return layout;
+  }
+
+  // ---- Axis panel geometry ----------------------------------
+  // For each axis, pick the silhouette edge: among the four
+  // cube edges parallel to the axis, the one whose projected
+  // midpoint is farthest from the projected cube center
+  // perpendicular to the axis. The strip extends outward, away
+  // from the center, so it never folds over the surface.
+  // Opposite silhouette edges tie by symmetry, so the score
+  // also prefers the DLL placement: X below (strip downward),
+  // Z on the right face (right side, strip downward), Y on
+  // the left; the original DrawAxis() edge breaks remaining
+  // ties. Rotating moves each panel to the visible side.
+  // Screen coordinates here are CSS pixels, y down.
+  function originalEdges(m, az) {
+    // View-space z row of the modelview, as in the core.
+    const vm = [m[2], m[6], m[10]];
+    const xSide = vm[0] > 0 ? -1 : 1;
+    const zFront = vm[2] >= 0 ? -1 : 1;
+    let azNorm = ((az + 180) % 360 + 360) % 360 - 180;
+    const azAbs = Math.abs(azNorm);
+    const azFromFront = azAbs <= 90 ? azAbs : 180 - azAbs;
+    const yAtBack = azFromFront < 45 || azNorm === -45;
+    const yX = yAtBack ? xSide : -xSide;
+    const yZ = yAtBack ? -zFront : zFront;
+    const h = 0.5, hy = 0.5 * (props.objectHeight || 1);
+    return [
+      [[-h, -hy, zFront * h], [h, -hy, zFront * h]], // X
+      [[yX * h, -hy, yZ * h], [yX * h, hy, yZ * h]], // Y
+      [[xSide * h, -hy, -h], [xSide * h, -hy, h]]    // Z
+    ];
+  }
+  function axisEdges(axis) {
+    // Four cube edges parallel to axis (0=X, 1=Y, 2=Z),
+    // endpoints at value min -> max.
+    const edges = [];
+    for (const s1 of [-0.5, 0.5]) for (const s2 of [-0.5, 0.5]) {
+      const a = [0, 0, 0], b = [0, 0, 0];
+      const fixed = [0, 1, 2].filter(k => k !== axis);
+      a[axis] = -0.5; b[axis] = 0.5;
+      a[fixed[0]] = b[fixed[0]] = s1;
+      a[fixed[1]] = b[fixed[1]] = s2;
+      const hy = 0.5 * (props.objectHeight || 1);
+      a[1] *= hy / 0.5; b[1] *= hy / 0.5;
+      edges.push([a, b]);
+    }
+    return edges;
+  }
+  function computePanels(az, el, zm, w, h, fontSize, yInfo) {
+    const layout = computeLayout(az, el, w, h, fontSize, yInfo);
+    lastLayout = layout;
+    return computePanelsRaw(az, el, w, h, fontSize, yInfo,
+                            layout, false, zm);
+  }
+  // noClamp is set while computeLayout measures the bbox, so
+  // the fit sees the true panel extent; at zoom <= 1 the
+  // final panels are shifted minimally into the canvas as a
+  // safety net. Above zoom 1 they must stay attached to the
+  // cube edge (clamping detached them from the graph while
+  // zooming), so they simply run off-canvas like the DLL.
+  function computePanelsRaw(az, el, w, h, fontSize, yInfo,
+                            layout, noClamp, zm) {
+    const m = mvpFor(az, el, zm || 1, w / Math.max(1, h), layout);
+    const center = projectFor(m, 0, 0, 0, w, h);
+    const orig = originalEdges(m, az);
+    let fontScale = fontSize > 0 ? fontSize / 10 : 1;
+    fontScale = Math.max(0.6, Math.min(1.6, fontScale));
+    const tickGen = (a) => {
+      if (a.scale === "Logarithmic" && a.min > 0 && a.max > a.min) {
+        const t=[]; for(let k=0;k<=4;k++)
+          t.push(a.min*Math.pow(a.max/a.min,k/4)); return t;
+      }
+      const t=[]; for(let k=0;k<=4;k++) t.push(a.min+(a.max-a.min)*k/4);
+      return t;
+    };
+    const defs = [
+      { axis: 0, name: "X", cfg: props.xAxis,
+        title: "XAxis[" + props.xAxis.unit + "]",
+        ticks: tickGen(props.xAxis),
+        min: props.xAxis.min, max: props.xAxis.max },
+      { axis: 1, name: "Y", cfg: props.yAxis, title: yInfo.title,
+        ticks: yInfo.ticks, min: yInfo.lo, max: yInfo.hi },
+      { axis: 2, name: "Z", cfg: props.zAxis,
+        title: "ZAxis[" + props.zAxis.unit + "]",
+        ticks: tickGen(props.zAxis),
+        min: props.zAxis.min, max: props.zAxis.max }
+    ];
+    return defs.map(def => {
+      const portrait = def.axis === 1;
+      // Silhouette edge selection with placement preference.
+      const bonus = 0.06 * Math.min(w, h);
+      let best = null;
+      for (const edge of axisEdges(def.axis)) {
+        const A = projectFor(m, edge[0][0], edge[0][1], edge[0][2], w, h);
+        const B = projectFor(m, edge[1][0], edge[1][1], edge[1][2], w, h);
+        const mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
+        let d = [B[0] - A[0], B[1] - A[1]];
+        const len = Math.hypot(d[0], d[1]);
+        const rel = [mid[0] - center[0], mid[1] - center[1]];
+        let dist, nOut;
+        if (len < 1e-6) {
+          // Axis pointing at the viewer: edge projects to a
+          // point (Y from directly above/below).
+          d = portrait ? [0, -1] : [1, 0];
+          dist = Math.hypot(rel[0], rel[1]);
+          nOut = [0, 1];
+        } else {
+          d = [d[0] / len, d[1] / len];
+          const along = rel[0] * d[0] + rel[1] * d[1];
+          const perp = [rel[0] - along * d[0], rel[1] - along * d[1]];
+          dist = Math.hypot(perp[0], perp[1]);
+          nOut = dist > 1e-6
+            ? [perp[0] / dist, perp[1] / dist] : [-d[1], d[0]];
+        }
+        let score = dist;
+        if (def.axis === 0 && nOut[1] > 0) score += bonus; // X below
+        if (def.axis === 2) {                              // Z right
+          if (mid[0] > center[0]) score += bonus;
+          if (edge[0][1] < 0) score += bonus; // bottom edge of the face
+        }
+        if (def.axis === 1 && mid[0] < center[0])
+          score += bonus / 3;                              // Y left
+        const isOrig = edge[0].every((v, k) => v === orig[def.axis][0][k])
+          && edge[1].every((v, k) => v === orig[def.axis][1][k]);
+        if (isOrig) score += 0.01;
+        const cand = { edge, A, B, mid, d, len, dist, score };
+        if (!best || score > best.score) best = cand;
+      }
+      const panel = {
+        name: def.name, title: def.title, ticks: def.ticks, cfg: def.cfg,
+        min: def.min, max: def.max, portrait, hidden: false,
+        edge: best.edge, A: best.A, B: best.B, len: best.len,
+        fontScale
+      };
+      if (!def.cfg.visible || (portrait && best.len < 72 * fontScale)) {
+        // Y nearly pointing at the viewer (top/bottom view):
+        // labels would pile up. Hide until readable again.
+        panel.hidden = true;
+        return panel;
+      }
+      let d = best.d;             // value min -> max on screen
+      let n, r, S, E;             // outward, reading dir, quad ends
+      let flipped = false, tickReversed = false, glyphUpOutward = false;
+      if (portrait) {
+        // Strip sideways, away from the cube center; the sheet
+        // runs bottom -> top on screen so glyphs stay upright
+        // at any elevation (tick order reverses past +/-90).
+        n = [best.mid[0] >= center[0] ? 1 : -1, 0];
+        flipped = n[0] < 0;
+        S = best.A; E = best.B;
+        if (d[1] > 0) { // max below min on screen (y down)
+          tickReversed = true;
+          S = best.B; E = best.A; d = [-d[0], -d[1]];
+        }
+        r = d;
+      } else {
+        // Strip outward from the silhouette edge. Glyph up is
+        // whichever of +/-n points up-screen; reading direction
+        // r follows, and the tick order derives from r vs the
+        // value direction, so glyphs never mirror or flip.
+        n = [-d[1], d[0]];
+        if (n[0] * (best.mid[0] - center[0])
+            + n[1] * (best.mid[1] - center[1]) < 0)
+          n = [-n[0], -n[1]];
+        glyphUpOutward = n[1] < 0 || (n[1] === 0 && n[0] > 0);
+        const up = glyphUpOutward ? n : [-n[0], -n[1]];
+        r = [-up[1], up[0]];
+        tickReversed = (r[0] * d[0] + r[1] * d[1] < 0);
+        flipped = tickReversed;
+        S = tickReversed ? best.B : best.A;
+        E = tickReversed ? best.A : best.B;
+      }
+      const width = (portrait ? 76 : 56) * fontScale;
+      const ext = (portrait ? 24 : 34) * fontScale;
+      // Strongly foreshortened axis: expand symmetrically to a
+      // minimum length so tick labels do not pile up.
+      const minLen = (portrait ? 80 : 120) * fontScale;
+      let effLen = best.len;
+      S = [S[0], S[1]]; E = [E[0], E[1]];
+      if (effLen < minLen) {
+        const grow = (minLen - effLen) / 2;
+        S[0] -= r[0] * grow; S[1] -= r[1] * grow;
+        E[0] += r[0] * grow; E[1] += r[1] * grow;
+        effLen = minLen;
+      }
+      const quadLen = effLen + 2 * ext;
+      panel.tickFractions = def.ticks.map(v => {
+        let vf;
+        if (def.cfg.scale === "Logarithmic"
+            && def.min > 0 && def.max > def.min && v > 0)
+          vf = Math.log(v / def.min) / Math.log(def.max / def.min);
+        else
+          vf = def.max !== def.min
+            ? (v - def.min) / (def.max - def.min) : 0;
+        let along = effLen * vf;
+        if (tickReversed) along = effLen - along;
+        return (ext + along) / quadLen;
+      });
+      panel.flipped = flipped;
+      panel.tickReversed = tickReversed;
+      panel.glyphUpOutward = glyphUpOutward;
+      panel.n = n; panel.r = r;
+      panel.width = width; panel.ext = ext; panel.effLen = effLen;
+      const q0 = [S[0] - r[0] * ext, S[1] - r[1] * ext];
+      const q1 = [E[0] + r[0] * ext, E[1] + r[1] * ext];
+      const q2 = [q1[0] + n[0] * width, q1[1] + n[1] * width];
+      const q3 = [q0[0] + n[0] * width, q0[1] + n[1] * width];
+      panel.quad = [q0, q1, q2, q3];
+      panel.quadLen = quadLen;
+      if (!noClamp && (zm || 1) <= 1) {
+        let minX = Infinity, maxX = -Infinity;
+        let minY = Infinity, maxY = -Infinity;
+        for (const q of panel.quad) {
+          minX = Math.min(minX, q[0]); maxX = Math.max(maxX, q[0]);
+          minY = Math.min(minY, q[1]); maxY = Math.max(maxY, q[1]);
+        }
+        let sx = 0, sy = 0;
+        if (minX < 2) sx = 2 - minX;
+        else if (maxX > w - 2) sx = (w - 2) - maxX;
+        if (minY < 2) sy = 2 - minY;
+        else if (maxY > h - 2) sy = (h - 2) - maxY;
+        if (sx || sy)
+          panel.quad = panel.quad.map(q => [q[0] + sx, q[1] + sy]);
+        panel.shift = [sx, sy];
+      }
+      return panel;
+    });
+  }
+
+  // ---- Axis sheet (one texture per axis) --------------------
+  // The sheet holds only tick values and the axis title, on a
+  // transparent background, as in the original. Variants keep
+  // glyphs upright and unmirrored on whichever side the strip
+  // lands (the original LeftTextureObject idea).
+  function buildSheet(panel) {
+    const cv = document.createElement("canvas");
+    const ctx = cv.getContext("2d");
+    const fs = panel.fontScale;
+    const labels = panel.ticks.map(v => formatTick(v, panel.cfg));
+    // Sheet size follows the on-screen quad (4x supersample),
+    // so glyphs keep their true aspect at any edge length
+    // instead of being squeezed along a fixed 8:1 sheet.
+    const SS = 4;
+    const quadLen = panel.quadLen || (panel.effLen + 2 * panel.ext);
+    const setFont = px => {
+      ctx.font = px + "px Arial, sans-serif";
+      return px;
+    };
+    // Shrink a font until the text fits maxW sheet px.
+    const fitFont = (text, px, maxW) => {
+      setFont(px);
+      const w = ctx.measureText(text).width;
+      if (w > maxW && w > 0) px = Math.max(8, px * maxW / w);
+      return setFont(px);
+    };
+    if (panel.portrait) {
+      cv.width = Math.max(64, Math.round(panel.width * SS));
+      cv.height = Math.max(64, Math.round(quadLen * SS));
+      ctx.fillStyle = props.colors[panel.name.toLowerCase()+"AxisFont"] || "#1a1a1a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      // Tick labels near the edge, about 13 px on screen at
+      // font size 10 (panel width 76), never wider than the
+      // label column.
+      const labelPx = 13 * fs * SS;
+      labels.forEach((s, i) => {
+        const cy = (1 - panel.tickFractions[i]) * cv.height;
+        fitFont(s, labelPx, cv.width * 0.62);
+        ctx.save();
+        ctx.translate(cv.width * 0.34, cy);
+        if (panel.flipped) ctx.scale(-1, 1);
+        ctx.fillText(s, 0, 0);
+        ctx.restore();
+      });
+      // Title reading bottom-to-top along the outer side,
+      // shrunk to the strip length so its ends never clip.
+      fitFont(panel.title, labelPx, cv.height * 0.92);
+      ctx.save();
+      ctx.translate(cv.width * 0.85, cv.height / 2);
+      if (panel.flipped) ctx.scale(-1, 1);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(panel.title, 0, 0);
+      ctx.restore();
+    } else {
+      cv.width = Math.max(64, Math.round(quadLen * SS));
+      cv.height = Math.max(64, Math.round(panel.width * SS));
+      ctx.fillStyle = props.colors[panel.name.toLowerCase()+"AxisFont"] || "#1a1a1a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const draw = (s, cx, cy, fontPx, maxW) => {
+        fitFont(s, fontPx, maxW);
+        ctx.save();
+        ctx.translate(cx, cy);
+        // Strip extends up-screen: flip glyphs vertically in
+        // the sheet (original up=(0,+1) variant). The quad
+        // mapping is then a reflection, so the flip makes
+        // glyphs upright and unmirrored on screen; rotating
+        // by PI instead would mirror them. Row order (edge
+        // -> ticks -> title) is unchanged.
+        if (panel.glyphUpOutward) ctx.scale(1, -1);
+        ctx.fillText(s, 0, 0);
+        ctx.restore();
+      };
+      // Tick row near the edge, title outward; about 13-14 px
+      // on screen at font size 10 (panel width 56).
+      const tickSpacing = labels.length > 1
+        ? cv.width / labels.length : cv.width;
+      labels.forEach((s, i) =>
+        draw(s, panel.tickFractions[i] * cv.width,
+             cv.height * 0.27, 13 * fs * SS, tickSpacing * 0.96));
+      draw(panel.title, cv.width / 2, cv.height * 0.76,
+           14 * fs * SS, cv.width * 0.92);
+    }
+    return cv;
+  }
+  function sheetKey(panel) {
+    return [panel.name, panel.title, panel.ticks.join(","),
+      panel.flipped, panel.tickReversed, panel.glyphUpOutward,
+      panel.fontScale.toFixed(2), panel.cfg.format, panel.cfg.precision,
+      props.colors[panel.name.toLowerCase()+"AxisFont"],
+      Math.round((panel.quadLen || panel.effLen) / 8),
+      Math.round(panel.width)].join("|");
+  }
+
+  // ---- Surface rendering ------------------------------------
+  function hexRgb(hex) {
+    const n = parseInt(String(hex).replace("#",""), 16);
+    return [((n>>16)&255)/255, ((n>>8)&255)/255, (n&255)/255];
+  }
+  // Height -> 0..1 in the cube, always linear between the
+  // Y bounds: DLL build_surface_vertices normalizes by the
+  // data range under every scale (only the panel tick
+  // values/positions are geometric under Logarithmic).
+  // Non-finite heights land on the floor.
+  function yFraction(h) {
+    if (!isFinite(h)) return 0;
+    const f = (h - surfLo) / Math.max(1e-9, surfHi - surfLo);
+    return isFinite(f) ? Math.max(0, Math.min(1, f)) : 0;
+  }
+  function colorFor(h, item) {
+    const t = yFraction(h);
+    let band = t;
+    if ((item ? item.colorMode : props.colorMode) === "Flat") {
+      // Discrete color bands (Color Number), shading smooth.
+      const n = Math.max(2, Math.min(256,
+        Math.round(props.colorNumber) || 32));
+      band = Math.min(n - 1, Math.floor(t * n)) / (n - 1);
+    }
+    // blue -> cyan -> green -> yellow -> red
+    const stops = [[0,0,1],[0,1,1],[0,1,0],[1,1,0],[1,0,0]];
+    const s = band * 4, k = Math.min(3, Math.floor(s)), f = s - k;
+    let rgb = [0,1,2].map(c => stops[k][c] + (stops[k+1][c] - stops[k][c]) * f);
+    if (item) {
+      let b = item.light ? (item.ambient + item.diffuse) / 300 : 0.75;
+      if (item.phong) b *= 1.15;
+      rgb = rgb.map(c => Math.min(1, c * b));
+    }
+    return rgb;
+  }
+  function vertex(i, j) {
+    const x = i / (NX - 1) - 0.5, z = j / (NZ - 1) - 0.5;
+    const h = heights[j * NX + i];
+    // Normalize to the Y range; clamp so manual ranges (or a
+    // rare wave peak) never push the surface out of the cube.
+    const f = yFraction(h);
+    const y = (-0.5 + f) * (props.objectHeight || 1);
+    return [x, y, z, h];
+  }
+  function buildBuffer() {
+    let hmin = Infinity, hmax = -Infinity;
+    for (const h of heights) {
+      if (!isFinite(h)) continue;
+      if (h < hmin) hmin = h; if (h > hmax) hmax = h;
+    }
+    if (!isFinite(hmin)) { hmin = 0; hmax = 1; }
+    if (props.yAxis.manual) {
+      yHi = props.yAxis.max;
+      yLo = props.yAxis.scale === "DB" && props.yAxis.range > 0
+        ? yHi - props.yAxis.range : props.yAxis.min;
+      if (!isFinite(yLo)) yLo = hmin;
+      if (!isFinite(yHi) || !(yHi > yLo)) yHi = yLo + 1;
+      yTicks = yAxisTicks(yLo, yHi);
+      surfLo = yLo; surfHi = yHi;
+    } else if (!functionMode) {
+      // Wave demo: surface heights keep the fixed range
+      // (stable scale, no per-frame rescaling as waves
+      // spawn and die), but the Y panel follows the axis
+      // scale/range like the DLL panel, so a checked DB
+      // scale shows dB ticks (max/range, DB fractions)
+      // instead of linear wave ticks.
+      surfLo = WAVE_Y.lo; surfHi = WAVE_Y.hi;
+      const ax = props.yAxis;
+      if (ax.scale === "DB" && ax.range > 0
+          && isFinite(ax.max)) {
+        yHi = ax.max; yLo = yHi - ax.range;
+      } else if (isFinite(ax.min) && isFinite(ax.max)
+                 && ax.max > ax.min
+                 && !(ax.scale === "Linear"
+                      && ax.min === WAVE_Y.lo)) {
+        yLo = ax.min; yHi = ax.max;
+      } else {
+        yLo = WAVE_Y.lo; yHi = WAVE_Y.hi;
+      }
+      if (!(yHi > yLo)) { yLo = WAVE_Y.lo; yHi = WAVE_Y.hi; }
+      yTicks = ax.scale === "Linear"
+          && yLo === WAVE_Y.lo && yHi === WAVE_Y.hi
+        ? WAVE_Y.ticks : yAxisTicks(yLo, yHi);
+    } else {
+      // Function demo: DLL rebuild_function_surface with
+      // level_y_axis sets Y min/max/range to the exact
+      // converted data min/max (no nice rounding), so a
+      // Linear/DB switch re-levels to the new converted
+      // range and the Y page fields follow it.
+      yLo = hmin; yHi = hmax;
+      if (!isFinite(yLo)) yLo = 0;
+      if (!isFinite(yHi) || !(yHi > yLo)) yHi = yLo + 1;
+      yTicks = yAxisTicks(yLo, yHi);
+      surfLo = yLo; surfHi = yHi;
+      props.yAxis.min = yLo;
+      props.yAxis.max = yHi;
+      props.yAxis.range = yHi - yLo;
+    }
+    const pos = [], col = [];
+    const pushV = (v, c, a) => { pos.push(v[0],v[1],v[2]); col.push(c[0],c[1],c[2], a==null?1:a); };
+    const line = (a,b,c,alpha) => { pushV(a,c,alpha); pushV(b,c,alpha); };
+    let surfCount = 0;
+    const surfStart = () => { surfCount = pos.length/3; };
+    // Planes first (translucent quads + gridlines).
+    const H = 0.5 * (props.objectHeight || 1);
+    const planeQuads = {
+      Front:[[-.5,-H,.5],[.5,-H,.5],[.5,H,.5],[-.5,H,.5]],
+      Back:[[.5,-H,-.5],[-.5,-H,-.5],[-.5,H,-.5],[.5,H,-.5]],
+      Left:[[-.5,-H,-.5],[-.5,-H,.5],[-.5,H,.5],[-.5,H,-.5]],
+      Right:[[.5,-H,.5],[.5,-H,-.5],[.5,H,-.5],[.5,H,.5]],
+      Top:[[-.5,H,.5],[.5,H,.5],[.5,H,-.5],[-.5,H,-.5]],
+      Bottom:[[-.5,-H,-.5],[.5,-H,-.5],[.5,-H,.5],[-.5,-H,.5]]
+    };
+    const planeLines = [];
+    const vm = (()=>{ const m=mvpFor(azimuth,elevation,1,1);
+      return [m[2],m[6],m[10]]; })();
+    const planeCenter = { Front:[0,0,.5], Back:[0,0,-.5],
+      Left:[-.5,0,0], Right:[.5,0,0], Top:[0,H,0], Bottom:[0,-H,0] };
+    for (const name in planeQuads) {
+      const pl = props.planes[name];
+      if (!pl.visible) continue;
+      // Never draw a near vertical wall: it would cover the
+      // surface. Only far walls (plus floor/ceiling, drawn
+      // after the surface with depth test) are shown, as in
+      // the original far-plane rendering.
+      if (name!=="Top" && name!=="Bottom") {
+        const c=planeCenter[name];
+        if (c[0]*vm[0]+c[1]*vm[1]+c[2]*vm[2] > 0.01) continue;
+      }
+      if (props.autoYZ && (name==="Left"||name==="Right")) {
+        // AutoYZ: keep only the far YZ plane.
+        const farLeft = Math.sin(azimuth*Math.PI/180) >= 0;
+        if ((name==="Left") !== farLeft) continue;
+      }
+      const q = planeQuads[name];
+      // A textured plane shows the bitmap itself; the pale
+      // fill would only wash it out, so skip the fill there
+      // (gridlines below still draw).
+      if (!planeTextureVisible(name)) {
+        const a = pl.transparent ? pl.alpha/255 : 0.18;
+        const c = hexRgb(pl.color);
+        pushV(q[0],c,a); pushV(q[1],c,a); pushV(q[2],c,a);
+        pushV(q[0],c,a); pushV(q[2],c,a); pushV(q[3],c,a);
+      }
+      const gc = hexRgb(pl.gridColor);
+      for (let k=1;k<5;k++) {
+        const f=k/5, lerp=(u,v)=>u.map((x,i)=>x+(v[i]-x)*f);
+        planeLines.push([lerp(q[0],q[1]), lerp(q[3],q[2]), gc, pl]);
+        planeLines.push([lerp(q[0],q[3]), lerp(q[1],q[2]), gc, pl]);
+      }
+    }
+    const planeCount = pos.length/3;
+    surfStart();
+    // With a plane bitmap loaded (e.g. an engine-room photo
+    // on the bottom plane) the surface overlays it
+    // semi-transparently, like a contour map over the photo:
+    // alpha 125/255 unless the item's own Blending alpha is
+    // already lower. draw() then renders planes/textures
+    // first and the surface over them without depth writes.
+    const textureOverlay = anyPlaneTexture();
+    const alphaOf = item => {
+      const own = item.blending ? item.alpha/255 : 1;
+      return textureOverlay ? Math.min(own, 125/255) : own;
+    };
+    const drawItem = (item, yOff) => {
+      if (!item.visible || !props.functionVisible) return;
+      const type = item.graphType;
+      const alpha = alphaOf(item);
+      const mono = type.indexOf("Mono")===0 || type==="Complex";
+      const flatType = /Flat/.test(type);
+      const effItem = Object.assign({}, item,
+        { colorMode: flatType ? "Flat" : item.colorMode });
+      const V = (i,j,flatY) => {
+        const v = vertex(i,j);
+        if (flatY != null) v[1] = flatY;
+        v[1] += yOff || 0;
+        return v;
+      };
+      const C = (h) => mono ? hexRgb(item.color) : colorFor(h, effItem);
+      const tri = (a,b,c2) => {
+        pushV(a[0], C(a[1]), alpha); pushV(b[0], C(b[1]), alpha);
+        pushV(c2[0], C(c2[1]), alpha);
+      };
+      const P = (i,j,flatY) => [V(i,j,flatY), heights[j*NX+i]];
+      const isMap = type.indexOf("ContourMap")===0;
+      const isLine = type.indexOf("ContourLine")===0;
+      if (isMap || (!isLine && type!=="Mesh" && type!=="MeshNoHiddenLine"
+          && type!=="LandScape" && type!=="Waterfall"
+          && type!=="WaterfallNoHiddenLine" && type!=="Bar"
+          && type.indexOf("Vector")!==0)) {
+        const flatY = isMap ? (/Ceil/.test(type) ? H+0.01 : -H-0.01) : null;
+        for (let j=0;j<NZ-1;j++) for (let i=0;i<NX-1;i++) {
+          tri(P(i,j,flatY),P(i+1,j,flatY),P(i,j+1,flatY));
+          tri(P(i+1,j,flatY),P(i+1,j+1,flatY),P(i,j+1,flatY));
+        }
+        surfStart();
+      }
+      // Line work is appended after surfCount via queue.
+      const q = drawItem.queue;
+      const L = (a,b,c) => q.push([a,b,c||hexRgb(item.color),alpha]);
+      if (isLine || item.mesh || type==="Mesh" || type==="MeshNoHiddenLine"
+          || type==="LandScape" || type.indexOf("Waterfall")===0) {
+        const flatY = isLine ? (/Ceil/.test(type)?H+0.01:/Floor/.test(type)?-H-0.01:null) : null;
+        const step = isLine ? 6 : 4;
+        const rowsOnly = type.indexOf("Waterfall")===0 || type==="LandScape";
+        for (let j=0;j<NZ;j+=step) for (let i=0;i<NX-1;i++)
+          L(V(i,j,flatY), V(i+1,j,flatY), isLine?null:[0.15,0.15,0.15]);
+        if (!rowsOnly) for (let i=0;i<NX;i+=step) for (let j=0;j<NZ-1;j++)
+          L(V(i,j,flatY), V(i,j+1,flatY), isLine?null:[0.15,0.15,0.15]);
+      }
+      if (type==="Bar") {
+        for (let j=2;j<NZ;j+=6) for (let i=2;i<NX;i+=6) {
+          const v=V(i,j); L([v[0],-H,v[2]], v, C(heights[j*NX+i]));
+        }
+      }
+      if (type.indexOf("Vector")===0) {
+        const flatY = /Ceil/.test(type)?H+0.01:/Floor/.test(type)?-H-0.01:null;
+        for (let j=2;j<NZ;j+=6) for (let i=2;i<NX;i+=6) {
+          const v=V(i,j,flatY);
+          L([v[0]-0.02,v[1],v[2]],[v[0]+0.02,v[1],v[2]],C(heights[j*NX+i]));
+          L([v[0],v[1],v[2]-0.02],[v[0],v[1],v[2]+0.02],C(heights[j*NX+i]));
+        }
+      }
+    };
+    drawItem.queue = [];
+    for (const item of props.graphItems) drawItem(item, 0);
+    if (props.compareMode && props.graphItems.length)
+      drawItem(Object.assign({}, props.graphItems[0],
+        { graphType:"Mesh", color:"#0000ff" }), 0.03);
+    for (const e of planeLines) {
+      // Gridline style: dash/dot approximated by splitting.
+      const pl=e[3];
+      if (pl.gridStyle==="Solid") line(e[0],e[1],e[2],0.7);
+      else {
+        const n = pl.gridStyle==="Dot" ? 24 : 12;
+        for (let k=0;k<n;k+=2) {
+          const f1=k/n, f2=(k+1)/n;
+          const lerp=(u,v,f)=>u.map((x,i)=>x+(v[i]-x)*f);
+          line(lerp(e[0],e[1],f1), lerp(e[0],e[1],f2), e[2], 0.7);
+        }
+      }
+    }
+    for (const e of drawItem.queue) line(e[0],e[1],e[2],e[3]);
+    // Cube edges in Graph Line Color.
+    const corners=[];
+    for (const y of [-H,H]) for (const z of [-0.5,0.5])
+      for (const x of [-0.5,0.5]) corners.push([x,y,z]);
+    const edgePairs=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],
+                     [4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+    for (const e of edgePairs)
+      line(corners[e[0]],corners[e[1]],hexRgb(props.colors.graphLine));
+    // The coordinate triad is drawn in screen space at the
+    // lower left (drawAxisArrow), not in the cube buffer.
+    // Cursors.
+    const cursorLine=(pts,color,style)=>{
+      const c=hexRgb(color);
+      for(let k=0;k<pts.length-1;k++){
+        if(style!=="Solid" && k%2===1) continue;
+        line(pts[k],pts[k+1],c);
+      }
+    };
+    if (cursor) {
+      if (props.cursors.X.visible) {
+        const pts=[]; for(let j=0;j<NZ;j++){const v=vertex(cursor.i,j);v[1]+=0.004;pts.push(v);}
+        cursorLine(pts,props.colors.xCursor,props.cursors.X.style);
+      }
+      if (props.cursors.Z.visible) {
+        const pts=[]; for(let i=0;i<NX;i++){const v=vertex(i,cursor.j);v[1]+=0.004;pts.push(v);}
+        cursorLine(pts,props.colors.yCursor,props.cursors.Z.style);
+      }
+      if (props.cursors.Add.visible) {
+        const v=vertex(cursor.i,cursor.j);
+        cursorLine([[v[0]-0.05,v[1]+0.01,v[2]],[v[0]+0.05,v[1]+0.01,v[2]]],
+          props.colors.addCursor,props.cursors.Add.style);
+        cursorLine([[v[0],v[1]+0.01,v[2]-0.05],[v[0],v[1]+0.01,v[2]+0.05]],
+          props.colors.addCursor,props.cursors.Add.style);
+      }
+    }
+    const transparent = textureOverlay
+      || props.graphItems.some(i => i.visible && i.blending
+                                  && i.alpha < 255);
+    return { pos:new Float32Array(pos), col:new Float32Array(col),
+             surfCount, planeCount, transparent };
+  }
+
+  // Texture quad corners per plane, in (u,v) order
+  // (0,0) (1,0) (1,1) (0,1) with the image top at v=1.
+  // Front/Top/Bottom read correctly in the default view;
+  // Back/Left/Right read correctly as far backdrop walls.
+  // The quad is inset 0.002 toward the cube center so it
+  // does not z-fight the translucent plane fill.
+  function planeTextureCorners(name, H) {
+    const e = 0.002, a = 0.5 - e, b = H - e;
+    switch (name) {
+      case "Front": return [[-0.5,-H,a],[0.5,-H,a],[0.5,H,a],[-0.5,H,a]];
+      case "Back": return [[-0.5,-H,-a],[0.5,-H,-a],[0.5,H,-a],[-0.5,H,-a]];
+      case "Left": return [[-a,-H,0.5],[-a,-H,-0.5],[-a,H,-0.5],[-a,H,0.5]];
+      case "Right": return [[a,-H,-0.5],[a,-H,0.5],[a,H,0.5],[a,H,-0.5]];
+      case "Top": return [[-0.5,b,-0.5],[0.5,b,-0.5],[0.5,b,0.5],[-0.5,b,0.5]];
+      default: return [[-0.5,-b,-0.5],[0.5,-b,-0.5],[0.5,-b,0.5],[-0.5,-b,0.5]];
+    }
+  }
+  function planeTextureUV(pl) {
+    let uv = [[0,0],[1,0],[1,1],[0,1]];
+    if (pl.flipH) uv = uv.map(u => [1-u[0], u[1]]);
+    if (pl.flipV) uv = uv.map(u => [u[0], 1-u[1]]);
+    const r = ((pl.rotate % 4) + 4) % 4;
+    for (let k = 0; k < r; k++) uv = [uv[3], uv[0], uv[1], uv[2]];
+    return uv;
+  }
+  function planeTextureAlpha(pl) {
+    return pl.transparent
+      ? Math.max(0, Math.min(1, pl.alpha / 255)) : 1;
+  }
+  function anyPlaneTexture() {
+    return Object.keys(props.planes).some(planeTextureVisible);
+  }
+  function planeTextureVisible(name) {
+    const pl = props.planes[name];
+    return !!(pl && pl.visible && pl.texture && planeTex[name]
+              && planeTex[name].img);
+  }
+  // Draw every visible textured plane at its own position,
+  // with depth testing against the surface (same MVP depth
+  // as the surface pass) and the plane Alpha. Called after
+  // the surface and plane fills, before the line work, so
+  // grid/cursor lines stay on top of the bitmap. The image
+  // is uploaded only when it changed (dirty flag).
+  function drawPlaneTextures() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const names = Object.keys(props.planes)
+      .filter(planeTextureVisible);
+    if (!names.length) return;
+    const m = mvpFor(azimuth, elevation, zoom, w / Math.max(1, h));
+    const H = 0.5 * (props.objectHeight || 1);
+    gl.useProgram(texProg);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1i(texLoc, 0);
+    for (const name of names) {
+      const pl = props.planes[name];
+      const entry = planeTex[name];
+      if (!entry.glTex) { entry.glTex = gl.createTexture(); entry.dirty = true; }
+      gl.bindTexture(gl.TEXTURE_2D, entry.glTex);
+      if (entry.dirty) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA,
+                      gl.UNSIGNED_BYTE, entry.img);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
+                         gl.LINEAR_MIPMAP_LINEAR);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        entry.dirty = false;
+      }
+      gl.uniform1f(texAlphaLoc, planeTextureAlpha(pl));
+      const corners = planeTextureCorners(name, H);
+      const uv = planeTextureUV(pl);
+      const verts = [];
+      for (const k of [0,1,2,0,2,3]) {
+        const c = corners[k];
+        const px = m[0]*c[0] + m[4]*c[1] + m[8]*c[2] + m[12];
+        const py = m[1]*c[0] + m[5]*c[1] + m[9]*c[2] + m[13];
+        const pz = m[2]*c[0] + m[6]*c[1] + m[10]*c[2] + m[14];
+        verts.push(px, py, pz, uv[k][0], uv[k][1]);
+      }
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts),
+                    gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.deleteBuffer(buf);
+    }
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+  function drawAxisPanels() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const panels = lastPanels = computePanels(azimuth, elevation, zoom, w, h,
+      props.axisFontSize,
+      { lo: yLo, hi: yHi, ticks: yTicks, title: yAxisTitle() });
+    gl.useProgram(texProg);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1f(texAlphaLoc, 1);
+    panels.forEach((panel, idx) => {
+      if (panel.hidden) return;
+      const key = sheetKey(panel);
+      if (!axisTex[idx] || axisTex[idx].key !== key) {
+        if (!axisTex[idx]) {
+          axisTex[idx] = { tex: gl.createTexture(), key: "" };
+        }
+        gl.bindTexture(gl.TEXTURE_2D, axisTex[idx].tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
+                         gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER,
+                         gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S,
+                         gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T,
+                         gl.CLAMP_TO_EDGE);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA,
+                      gl.UNSIGNED_BYTE, buildSheet(panel));
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
+                         gl.LINEAR_MIPMAP_LINEAR);
+        axisTex[idx].key = key;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, axisTex[idx].tex);
+      gl.uniform1i(texLoc, 0);
+      // Screen-space quad: CSS pixels -> NDC. Sheet u runs
+      // along the reading direction (landscape) or edge ->
+      // outward (portrait); v runs edge -> outward (landscape)
+      // or start -> end (portrait). Canvas row 0 is v = 0.
+      const uv = panel.portrait
+        ? [[0,1],[0,0],[1,0],[1,1]]
+        : [[0,0],[1,0],[1,1],[0,1]];
+      const verts = [];
+      const order = [0, 1, 2, 0, 2, 3];
+      for (const k of order) {
+        const q = panel.quad[k];
+        verts.push(q[0] / w * 2 - 1, 1 - q[1] / h * 2, 0,
+                   uv[k][0], uv[k][1]);
+      }
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts),
+                    gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.deleteBuffer(buf);
+    });
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+  }
+  // ---- Coordinate triad (original AxisArrow) ---------------
+  // Three shaded arrows at the lower left, in screen space,
+  // rotating with the view: red +X, green +Y, blue -Z (toward
+  // the viewer in the original z-away convention). DLL
+  // proportions: pipe from -0.5 to +0.5 of the tip length,
+  // cone base at +0.5, tip at +1, cone radius 0.3, pipe
+  // radius 0.05, 15 slices; size is one third of v6.
+  // Returns screen-px triangles with per-vertex colors,
+  // painter-sorted far to near, for headless tests.
+  function axisArrowGeometry(az, el, w, h) {
+    const am = arrowMetrics(w, h);
+    const R = am.radius;
+    const a = az * Math.PI / 180, e = el * Math.PI / 180;
+    const cx = Math.cos(-e), sx = Math.sin(-e);
+    const cy = Math.cos(-a), sy = Math.sin(-a);
+    // View rotation rows, as in mvpFor (x right, y up, z away
+    // from the viewer in the original convention, so a larger
+    // view z is farther and paints first).
+    const rot = v => [
+      cy * v[0] + sy * v[2],
+      sx * sy * v[0] + cx * v[1] - sx * cy * v[2],
+      -cx * sy * v[0] + sx * v[1] + cx * cy * v[2]
+    ];
+    const arrows = [
+      { dir: [1, 0, 0], rgb: [1, 0, 0] },        // +X red
+      { dir: [0, 1, 0], rgb: [0, 1, 0] },        // +Y green
+      { dir: [0, 0, -1], rgb: [0, 0, 1] }        // -Z blue
+    ];
+    const slices = 15, coneR = 0.3 * R, pipeR = 0.05 * R;
+    // DLL GL_LIGHT0 position (20, 20, -20): on the viewer
+    // side (view z is away from the viewer), so visible
+    // faces are lit. The old +z light lit the far side and
+    // the triad came out dark.
+    const light = [20, 20, -20];
+    const ll = Math.hypot(light[0], light[1], light[2]);
+    const tris = [];
+    const shade = (rgb, nView) => {
+      const d = Math.max(0, (nView[0] * light[0]
+        + nView[1] * light[1] + nView[2] * light[2]) / ll);
+      // DLL material: ambient 0.35 + diffuse 0.90, plus a
+      // specular highlight (0.45, shininess 24) toward the
+      // viewer so cone/pipe curvature reads bright.
+      const b = 0.35 + 0.90 * d;
+      const hz = Math.max(0, -nView[2]);
+      const spec = 0.45 * Math.pow(
+        Math.max(0, (d * ll + hz) / (ll + 1)), 24);
+      return [Math.min(1, rgb[0] * b + spec),
+              Math.min(1, rgb[1] * b + spec),
+              Math.min(1, rgb[2] * b + spec)];
+    };
+    for (const arrow of arrows) {
+      const d = arrow.dir;
+      const ref = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+      let u = [ref[1] * d[2] - ref[2] * d[1],
+               ref[2] * d[0] - ref[0] * d[2],
+               ref[0] * d[1] - ref[1] * d[0]];
+      const ul = Math.hypot(u[0], u[1], u[2]);
+      u = u.map(v => v / ul);
+      const v = [d[1] * u[2] - d[2] * u[1],
+                 d[2] * u[0] - d[0] * u[2],
+                 d[0] * u[1] - d[1] * u[0]];
+      const ring = (sAlong, r, i) => {
+        const t = i / slices * Math.PI * 2;
+        const radial = [0, 1, 2].map(k =>
+          Math.cos(t) * u[k] + Math.sin(t) * v[k]);
+        const pt = [0, 1, 2].map(k =>
+          d[k] * sAlong + radial[k] * r);
+        return { pt, radial };
+      };
+      const emit = (verts) => {
+        // verts: [{pt, normal}] in model space.
+        const out = verts.map(({ pt, normal }) => {
+          const pv = rot(pt), nv = rot(normal);
+          return {
+            x: am.ox + pv[0], y: am.oy - pv[1], z: pv[2],
+            rgb: shade(arrow.rgb, nv)
+          };
+        });
+        tris.push({ verts: out,
+          z: (out[0].z + out[1].z + out[2].z) / 3 });
+      };
+      const tip = { pt: d.map(k => k * R), normal: d };
+      for (let i = 0; i < slices; i++) {
+        const b0 = ring(-0.5 * R, pipeR, i);
+        const b1 = ring(-0.5 * R, pipeR, i + 1);
+        const c0 = ring(0.5 * R, pipeR, i);
+        const c1 = ring(0.5 * R, pipeR, i + 1);
+        const P = (r) => ({ pt: r.pt, normal: r.radial });
+        emit([P(b0), P(b1), P(c1)]);
+        emit([P(b0), P(c1), P(c0)]);
+        const k0 = ring(0.5 * R, coneR, i);
+        const k1 = ring(0.5 * R, coneR, i + 1);
+        // Cone normal tilted by the slope (radius/length).
+        const slope = coneR / (0.5 * R);
+        const inv = 1 / Math.sqrt(1 + slope * slope);
+        const coneN = (r) => [0, 1, 2].map(k =>
+          (r.radial[k] + d[k] * slope) * inv);
+        emit([{ pt: k0.pt, normal: coneN(k0) },
+              { pt: k1.pt, normal: coneN(k1) },
+              { pt: tip.pt, normal: coneN(k0) }]);
+        // Cone base cap, normal against the direction.
+        const baseC = { pt: d.map(k => k * 0.5 * R),
+                        normal: d.map(k => -k) };
+        emit([baseC,
+              { pt: k1.pt, normal: baseC.normal },
+              { pt: k0.pt, normal: baseC.normal }]);
+      }
+    }
+    tris.sort((t1, t2) => t2.z - t1.z);
+    return { origin: [am.ox, am.oy], radius: R, tris };
+  }
+  function drawAxisArrow() {
+    if (!props.axisArrowVisible) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const geo = axisArrowGeometry(azimuth, elevation, w, h);
+    const pos = [], col = [];
+    for (const tri of geo.tris) for (const vtx of tri.verts) {
+      pos.push(vtx.x / w * 2 - 1, 1 - vtx.y / h * 2, 0);
+      col.push(vtx.rgb[0], vtx.rgb[1], vtx.rgb[2], 1);
+    }
+    gl.useProgram(prog);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.uniformMatrix4fv(mvpLoc, false, new Float32Array([
+      1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]));
+    const pb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, pb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos),
+                  gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const cb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, cb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col),
+                  gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, pos.length / 3);
+    gl.deleteBuffer(pb); gl.deleteBuffer(cb);
+    gl.enable(gl.DEPTH_TEST);
+  }
+  function cursorInfoText() {
+    if (!props.cursorInfo && !props.autoCursorView) return "";
+    if (!cursor) return props.graphInfoVisible ? props.graphInfo : "";
+    const parts=[];
+    const ci=props.cursorItems;
+    if (ci.indices) parts.push("Index X="+cursor.i+" Z="+cursor.j);
+    if (ci.values || props.viewAllData) parts.push(
+      "X="+(cursor.i/(NX-1)*X_MAX).toFixed(1)+"Hz Z="+
+      (Z_MIN+cursor.j/(NZ-1)*(Z_MAX-Z_MIN)).toFixed(0)+
+      "RPM Y="+heights[cursor.j*NX+cursor.i].toFixed(3));
+    if (ci.maximum || props.viewAllData) {
+      let mx=-Infinity; for(const h of heights) if(h>mx)mx=h;
+      parts.push("Max="+mx.toFixed(3));
+    }
+    if (ci.minimum || props.viewAllData) {
+      let mn=Infinity; for(const h of heights) if(h<mn)mn=h;
+      parts.push("Min="+mn.toFixed(3));
+    }
+    if (ci.deltaMax || ci.deltaMin) {
+      let mx=-Infinity, mn=Infinity;
+      for(const h of heights){ if(h>mx)mx=h; if(h<mn)mn=h; }
+      const cur=heights[cursor.j*NX+cursor.i];
+      if (ci.deltaMax) parts.push("DeltaMax="+(mx-cur).toFixed(3));
+      if (ci.deltaMin) parts.push("DeltaMin="+(cur-mn).toFixed(3));
+    }
+    if (ci.reverberation) parts.push("ReverberationTime n/a");
+    if (props.graphInfoVisible && props.graphInfo) parts.push(props.graphInfo);
+    return parts.join("  ");
+  }
+  function draw() {
+    // Never let one bad frame kill the loop: a throw here
+    // used to stop requestAnimationFrame and freeze the
+    // display until reload.
+    try { drawFrame(); }
+    catch (err) {
+      if (!draw.reported) {
+        draw.reported = true;
+        if (typeof console !== "undefined") console.error(err);
+      }
+    }
+    requestAnimationFrame(draw);
+  }
+  function drawFrame() {
+    const t = paused ? (pauseStart - startTime - pauseAccum) / 1000
+                     : (performance.now() - startTime - pauseAccum) / 1000;
+    computeHeights(t);
+    // Fit first so surface, planes, textures and panels all
+    // share the same projection this frame.
+    lastLayout = computeLayout(azimuth, elevation,
+      canvas.clientWidth, canvas.clientHeight,
+      props.axisFontSize,
+      { lo: yLo, hi: yHi, ticks: yTicks, title: yAxisTitle() });
+    const b = buildBuffer();
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    const bg=hexRgb(props.colors.graphBack); gl.clearColor(bg[0],bg[1],bg[2],1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(prog);
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    gl.uniformMatrix4fv(mvpLoc, false,
+                        mvpFor(azimuth, elevation, zoom, aspect));
+    const bind = (loc, data) => {
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+      return buf;
+    };
+    const pb = bind(0, b.pos);
+    const cb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, cb);
+    gl.bufferData(gl.ARRAY_BUFFER, b.col, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    if (b.transparent) {
+      // Semi-transparent surface (Blending, or a plane bitmap
+      // loaded): plane fills and bitmaps first with no depth
+      // writes, then the surface blends over them. Drawing
+      // the surface first would let its depth hide the
+      // bottom-plane photo except for a strip.
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, b.planeCount);
+      drawPlaneTextures();
+      gl.useProgram(prog);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindBuffer(gl.ARRAY_BUFFER, pb);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, cb);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(mvpLoc, false,
+                          mvpFor(azimuth, elevation, zoom, aspect));
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, b.planeCount,
+                    b.surfCount - b.planeCount);
+      gl.depthMask(true);
+    } else {
+      // Opaque surface first so it occludes far planes;
+      // planes are translucent and must not write depth.
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(1, 1);
+      gl.drawArrays(gl.TRIANGLES, b.planeCount,
+                    b.surfCount - b.planeCount);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, b.planeCount);
+      gl.depthMask(true);
+      drawPlaneTextures();
+    }
+    gl.useProgram(prog);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindBuffer(gl.ARRAY_BUFFER, pb);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, cb);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.uniformMatrix4fv(mvpLoc, false,
+                        mvpFor(azimuth, elevation, zoom, aspect));
+    gl.drawArrays(gl.LINES, b.surfCount, b.pos.length / 3 - b.surfCount);
+    gl.deleteBuffer(pb); gl.deleteBuffer(cb);
+    drawAxisPanels();
+    drawAxisArrow();
+    const info = document.getElementById("cursorInfo");
+    if (info) {
+      info.style.fontSize = (10 + (props.cursorInfoWidth || 1) * 2) + "px";
+      if (cursor) {
+        info.textContent = cursorInfoText() || ("Cursor X=" 
+          + (cursor.i / (NX - 1) * X_MAX).toFixed(1) + " Hz, Z="
+          + (Z_MIN + cursor.j / (NZ - 1) * (Z_MAX - Z_MIN)).toFixed(0)
+          + " RPM, Y=" + heights[cursor.j * NX + cursor.i].toFixed(3));
+      } else if (functionMode) {
+        info.textContent = "Function demo: " + props.coordinate
+          + " / " + props.spectral + " / Acoustic " + props.acoustic
+          + " / (jw)^" + props.jw + ", dB ref "
+          + formatRef(props.dbReference)
+          + "  (F: wave, right-click: Properties)";
+      } else {
+        info.textContent = "Wave demo  (F: Function, "
+          + "right-click: Properties, Ctrl+click: cursor)";
+      }
+    }
+  }
+  function pick(mx, my) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const m = mvpFor(azimuth, elevation, zoom, w / Math.max(1, h));
+    let best = null, bestD = 32 * 32;
+    for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
+      const v = vertex(i, j);
+      const p = projectFor(m, v[0], v[1], v[2], w, h);
+      const d = (p[0] - mx) ** 2 + (p[1] - my) ** 2;
+      if (d < bestD) { bestD = d; best = { i, j }; }
+    }
+    if (best) cursor = best;
+  }
+
+  // ---- Persistence ------------------------------------------
+  // Property-sheet changes committed with Apply/OK survive
+  // the next run/refresh. Preferred store is the Office
+  // document settings (travels with the document, works in
+  // both the content and taskpane add-ins); localStorage is
+  // the fallback outside Office or when saveAsync fails.
+  // Cancel never saves. Plane bitmaps travel with the
+  // settings as downscaled data URLs (see encodePlaneImage)
+  // and are restored into planeTex on load, so a saved and
+  // reopened document shows the texture again.
+  const SETTINGS_KEY = "activegl3d.props.v1";
+  const PLANE_IMAGE_MAX_CHARS = 262144; // ~192 KB binary
+  const PLANE_IMAGE_MAX_DIM = 1024;
+  // Encode a loaded bitmap small enough for document
+  // settings: cap the long side, prefer PNG when it fits
+  // (keeps alpha), otherwise JPEG on white with falling
+  // quality, shrinking further until it fits the budget.
+  function encodePlaneImage(img) {
+    try {
+      if (typeof document === "undefined" || !img
+          || !(img.naturalWidth > 0)
+          || !(img.naturalHeight > 0)) return null;
+      let dim = PLANE_IMAGE_MAX_DIM;
+      while (dim >= 256) {
+        const scale = Math.min(1, dim / Math.max(
+          img.naturalWidth, img.naturalHeight));
+        const cv = document.createElement("canvas");
+        cv.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        cv.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = cv.getContext("2d");
+        if (!ctx) return null;
+        ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        const png = cv.toDataURL("image/png");
+        if (png.length <= PLANE_IMAGE_MAX_CHARS) return png;
+        // JPEG has no alpha: composite on white first.
+        const flat = document.createElement("canvas");
+        flat.width = cv.width; flat.height = cv.height;
+        const fctx = flat.getContext("2d");
+        if (!fctx) return null;
+        fctx.fillStyle = "#ffffff";
+        fctx.fillRect(0, 0, flat.width, flat.height);
+        fctx.drawImage(cv, 0, 0);
+        for (const q of [0.85, 0.75, 0.65, 0.55]) {
+          const jpg = flat.toDataURL("image/jpeg", q);
+          if (jpg.length <= PLANE_IMAGE_MAX_CHARS) return jpg;
+        }
+        dim = Math.round(dim * 0.75);
+      }
+    } catch (err) { /* encoding unavailable */ }
+    return null;
+  }
+  function restorePlaneImages(images) {
+    if (!images || typeof images !== "object") return 0;
+    let count = 0;
+    for (const name in images) {
+      const rec = images[name];
+      const data = rec && typeof rec === "object" ? rec.data : rec;
+      if (!props.planes[name] || typeof data !== "string"
+          || data.indexOf("data:image/") !== 0
+          || data.length > PLANE_IMAGE_MAX_CHARS * 2) continue;
+      if (planeTex[name] && planeTex[name].dataUrl === data) {
+        count++;
+        continue;
+      }
+      if (typeof Image === "undefined") continue;
+      const img = new Image();
+      img.onload = () => {
+        planeTex[name] = { img: img, glTex: null, dirty: true,
+                           dataUrl: data };
+      };
+      img.onerror = () => { /* keep the plane without image */ };
+      img.src = data;
+      count++;
+    }
+    return count;
+  }
+  function officeSettings() {
+    try {
+      if (typeof window !== "undefined" && window.Office
+          && Office.context && Office.context.document
+          && Office.context.document.settings) {
+        const st = Office.context.document.settings;
+        if (typeof st.get === "function"
+            && typeof st.set === "function"
+            && typeof st.saveAsync === "function") return st;
+      }
+    } catch (err) { /* fall through to localStorage */ }
+    return null;
+  }
+  function serializeState() {
+    const planeImages = {};
+    for (const name in planeTex) {
+      const entry = planeTex[name];
+      if (entry && entry.dataUrl)
+        planeImages[name] = {
+          name: props.planes[name]
+            ? props.planes[name].textureName : "",
+          data: entry.dataUrl
+        };
+    }
+    return JSON.stringify({
+      version: 9,
+      props: JSON.parse(JSON.stringify(props)),
+      planeImages: planeImages,
+      functionMode: functionMode,
+      azimuth: azimuth, elevation: elevation, zoom: zoom,
+      panX: panX, panY: panY
+    });
+  }
+  function mergeProps(dst, src) {
+    for (const k in src) {
+      const v = src[k];
+      if (v && typeof v === "object" && !Array.isArray(v)
+          && dst[k] && typeof dst[k] === "object"
+          && !Array.isArray(dst[k]))
+        mergeProps(dst[k], v);
+      else if (v !== undefined)
+        dst[k] = JSON.parse(JSON.stringify(v));
+    }
+  }
+  function applySavedState(data) {
+    if (!data || typeof data !== "object" || !data.props)
+      return false;
+    mergeProps(props, data.props);
+    // Canonicalize scale names saved by older versions
+    // ("dB"/"Db"/numeric) so the checked radio, conversion
+    // and tick generation all see the same value.
+    for (const ax of [props.xAxis, props.yAxis, props.zAxis]) {
+      if (!ax) continue;
+      const v = String(ax.scale || "").toLowerCase();
+      ax.scale = v === "db" ? "DB"
+        : v === "logarithmic" || v === "log" ? "Logarithmic"
+        : v === "cpb" ? "CPB" : "Linear";
+    }
+    if (typeof data.functionMode === "boolean")
+      functionMode = data.functionMode;
+    if (functionMode) {
+      // Re-convert/re-level once so restored Function data
+      // matches the restored scale immediately.
+      computeHeights(0);
+      buildBuffer();
+    }
+    const num = (v, lo, hi, cur) =>
+      (typeof v === "number" && isFinite(v))
+        ? Math.max(lo, Math.min(hi, v)) : cur;
+    azimuth = num(data.azimuth, -720, 720, azimuth);
+    elevation = num(data.elevation, -90, 90, elevation);
+    zoom = num(data.zoom, 0.3, 4, zoom);
+    panX = num(data.panX, -2, 2, panX);
+    panY = num(data.panY, -2, 2, panY);
+    restorePlaneImages(data.planeImages);
+    return true;
+  }
+  function parseSaved(raw) {
+    if (!raw) return null;
+    if (typeof raw === "object") return raw;
+    try { return JSON.parse(raw); } catch (err) { return null; }
+  }
+  function loadSavedState() {
+    const st = officeSettings();
+    if (st) {
+      let data = null;
+      try { data = parseSaved(st.get(SETTINGS_KEY)); }
+      catch (err) { data = null; }
+      if (applySavedState(data)) return "office";
+    }
+    try {
+      if (typeof localStorage !== "undefined"
+          && applySavedState(parseSaved(
+               localStorage.getItem(SETTINGS_KEY))))
+        return "local";
+    } catch (err) { /* storage unavailable */ }
+    return null;
+  }
+  function saveToLocal(payload) {
+    try {
+      if (typeof localStorage !== "undefined")
+        localStorage.setItem(SETTINGS_KEY, payload);
+    } catch (err) { /* storage unavailable */ }
+  }
+  function saveState() {
+    const payload = serializeState();
+    const st = officeSettings();
+    if (!st) { saveToLocal(payload); return; }
+    try {
+      st.set(SETTINGS_KEY, payload);
+      st.saveAsync(result => {
+        const ok = !result || !window.Office
+          || result.status === Office.AsyncResultStatus.Succeeded;
+        if (!ok) saveToLocal(payload);
+      });
+    } catch (err) {
+      saveToLocal(payload);
+    }
+  }
+
+  // ---- Property sheet UI ------------------------------------
+  let panelEl = null;
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function selectRow(label, options, value, onChange) {
+    const row = el("div", "ag3d-row");
+    if (label) row.appendChild(el("label", null, label));
+    const sel = el("select");
+    for (const o of options) {
+      const opt = el("option", null, o.label);
+      opt.value = o.value;
+      if (o.value === value) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener("change", () => onChange(sel.value));
+    row.appendChild(sel);
+    return row;
+  }
+  function inputRow(label, type, value, attrs, onChange) {
+    const row = el("div", "ag3d-row");
+    if (label) row.appendChild(el("label", null, label));
+    const inp = el("input");
+    inp.type = type; inp.value = value;
+    for (const k in attrs) inp.setAttribute(k, attrs[k]);
+    inp.addEventListener("input", () => onChange(inp));
+    inp.addEventListener("change", () => onChange(inp));
+    row.appendChild(inp);
+    return row;
+  }
+  function applyTitle() {
+    const t = document.getElementById("title");
+    if (t) {
+      t.textContent = props.title;
+      t.style.display = props.titleVisible ? "" : "none";
+      t.style.fontSize = (props.titleFontSize+4)+"px";
+      t.style.color = props.colors.titleFont;
+    }
+    let s = document.getElementById("subtitle");
+    if (!s && t) {
+      s = el("div"); s.id = "subtitle";
+      s.style.cssText = "padding:0 10px 4px;font-size:12px;color:#444;";
+      t.after(s);
+    }
+    if (s) {
+      s.textContent = props.subtitle;
+      s.style.display = props.subtitleVisible ? "" : "none";
+      s.style.fontSize = (props.subtitleFontSize+2)+"px";
+      s.style.color = props.colors.title1Font;
+    }
+  }
+  function applyColorTable() {
+    let bar=document.getElementById("ag3dColorTable");
+    if (!props.colorTableVisible) { if(bar) bar.style.display="none"; return; }
+    if (!bar) {
+      bar=el("div"); bar.id="ag3dColorTable";
+      bar.style.cssText="position:fixed;top:60px;right:8px;z-index:15;height:60%;border:1px solid #999;background:linear-gradient(to top,blue,cyan,green,yellow,red)";
+      document.body.appendChild(bar);
+    }
+    bar.style.display="block";
+    bar.style.width=(props.colorTableWidth||70)+"px";
+  }
+  function applyColors() {
+    document.body.style.background=props.colors.controlBack;
+    applyTitle();
+  }
+  function applyAntialiasing() {
+    if (canvas) canvas.style.filter =
+      props.graphItems.some(i=>i.antialiasing) ? "blur(0.4px)" : "";
+  }
+  function snapshotCanvas(scale) {
+    const out=document.createElement("canvas");
+    out.width=Math.round((props.imageWidth||640)*(scale||1));
+    out.height=Math.round((props.imageHeight||480)*(scale||1));
+    const ctx=out.getContext("2d");
+    ctx.fillStyle=props.colors.graphBack;
+    ctx.fillRect(0,0,out.width,out.height);
+    ctx.drawImage(canvas,0,0,out.width,out.height);
+    return out;
+  }
+  function saveImage() {
+    // Bitmap DPI scales the saved image (96 DPI = 1x).
+    // Metafile cannot be produced in the browser; PNG is
+    // saved either way, as documented in the README.
+    const scale = Math.max(0.25, Math.min(4,
+      (props.bitmapDpi || 96) / 96));
+    const a=document.createElement("a");
+    a.download="ActiveGL3D.png";
+    a.href=snapshotCanvas(scale).toDataURL("image/png");
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  function copyImage() {
+    if (!navigator.clipboard || !window.ClipboardItem) {
+      alert("Copy is not available in this browser; use Save.");
+      return;
+    }
+    snapshotCanvas().toBlob(blob => {
+      if (!blob) return;
+      navigator.clipboard.write(
+        [new ClipboardItem({"image/png":blob})])
+        .catch(() => alert(
+          "Copy failed; use Save instead."));
+    });
+  }
+  let sheetApi=null;
+  function rebuildSheet(page) {
+    if (panelEl) panelEl.remove();
+    sheetState.rebuilding = true;
+    sheetApi=buildPropertySheet();
+    sheetApi.open(page||sheetState.page||"Function");
+  }
+  // Sheet state survives rebuildSheet() (list add/delete,
+  // plane select, bitmap load): the snapshot taken when the
+  // sheet opens from closed is what Cancel reverts to, and
+  // Apply/OK commit it. Edits still apply live, as before.
+  const sheetState = { snapshot: null, dirty: false,
+    page: "Function", rebuilding: false, prevElevation: 70,
+    open: false };
+  function takeSnapshot() {
+    sheetState.snapshot = {
+      props: JSON.parse(JSON.stringify(props)),
+      functionMode: functionMode, elevation: elevation,
+      tex: Object.assign({}, planeTex)
+    };
+    sheetState.dirty = false;
+  }
+  function restoreSnapshot() {
+    const snap = sheetState.snapshot;
+    if (!snap) return;
+    const copy = JSON.parse(JSON.stringify(snap.props));
+    for (const k in props) delete props[k];
+    Object.assign(props, copy);
+    functionMode = snap.functionMode;
+    elevation = snap.elevation;
+    for (const name in planeTex)
+      if (!(name in snap.tex)) delete planeTex[name];
+    for (const name in snap.tex) {
+      planeTex[name] = snap.tex[name];
+      planeTex[name].dirty = true;
+    }
+    applyTitle(); applyColors(); applyColorTable();
+    applyAntialiasing();
+    sheetState.dirty = false;
+  }
+  // YAxis Scale radio, DLL v10 behavior: the change applies
+  // live through ag3d_set_properties, which re-converts and
+  // re-levels only when a Function is stored
+  // (rebuild_function_surface returns false otherwise).
+  // With plain surface data nothing changes: no demo switch,
+  // no re-level, Maximum/Range untouched. With Function
+  // data the values re-convert (signed dB only under DB)
+  // and Y min/max/range become the exact converted range.
+  // Returns true when it re-leveled.
+  function onYScaleChange(v) {
+    props.yAxis.scale = v;
+    if (!functionMode) return false;
+    props.yAxis.manual = false;
+    computeHeights(0);
+    buildBuffer();
+    return true;
+  }
+  function buildPropertySheet() {
+    if (!document.getElementById("ag3d-style")) {
+      const style = el("style");
+      style.id = "ag3d-style";
+      style.textContent =
+        ".ag3d-btn{position:fixed;top:8px;right:8px;z-index:20;padding:4px 10px;font:12px 'Segoe UI',sans-serif;background:#fff;border:1px solid #999;border-radius:3px;cursor:pointer;opacity:.9}"
+        + ".ag3d-panel{position:fixed;top:8px;right:8px;z-index:21;width:444px;max-width:calc(100% - 16px);max-height:calc(100% - 16px);overflow:auto;background:#f0f0f0;border:1px solid #888;border-radius:4px;box-shadow:0 4px 18px rgba(0,0,0,.25);font:11px 'Segoe UI',sans-serif;color:#222;display:none}"
+        + ".ag3d-head{display:flex;justify-content:space-between;align-items:center;padding:5px 10px;font-weight:600;border-bottom:1px solid #ccc}"
+        + ".ag3d-head button{border:none;background:none;font-size:16px;cursor:pointer}"
+        + ".ag3d-tabs{padding:4px 4px 0;border-bottom:1px solid #ccc}"
+        + ".ag3d-tabrow{display:flex;gap:2px}"
+        + ".ag3d-tabrow button{flex:1 1 0;padding:3px 2px;border:1px solid #ccc;border-bottom:none;background:#e4e4e4;cursor:pointer;font:12px 'Segoe UI',sans-serif;white-space:nowrap}"
+        + ".ag3d-tabrow button.on{background:#fff;font-weight:600}"
+        + ".ag3d-page{padding:8px;display:none;background:#f0f0f0;min-height:300px}"
+        + ".ag3d-page.on{display:grid;grid-template-columns:1fr 1fr;gap:0 14px;align-content:start}"
+        + ".ag3d-col{display:flex;flex-direction:column;gap:5px;min-width:0}"
+        + ".ag3d-row{display:flex;align-items:center;gap:6px;margin:0;min-height:22px}"
+        + ".ag3d-row>label{flex:0 0 92px}"
+        + ".ag3d-check>label{flex:1 1 auto}"
+        + ".ag3d-above{flex-direction:column;align-items:stretch;gap:2px}"
+        + ".ag3d-above>label{flex:none}"
+        + ".ag3d-row select,.ag3d-row input[type=text],.ag3d-row input[type=number]{flex:1;min-width:0;padding:2px 4px;font:11px 'Segoe UI',sans-serif}"
+        + ".ag3d-row input[type=range]{flex:1;min-width:0}"
+        + ".ag3d-row2{display:flex;gap:8px}"
+        + ".ag3d-row2>*{flex:1;min-width:0}"
+        + ".ag3d-note{font-size:11px;color:#555;line-height:1.45;margin:8px 0 0}"
+        + ".ag3d-list{border:1px solid #bbb;background:#fff;padding:6px;margin:0;height:168px;overflow:auto}"
+        + ".ag3d-list.tall{height:196px}"
+        + ".ag3d-list div{padding:3px 4px;cursor:pointer;white-space:nowrap}"
+        + ".ag3d-list div.on{background:#cce8ff}"
+        + ".ag3d-btns{display:flex;gap:8px;margin:0;flex-wrap:wrap}"
+        + ".ag3d-btns button{flex:1;padding:5px 8px;font:12px 'Segoe UI',sans-serif;cursor:pointer;white-space:nowrap}"
+        + ".ag3d-group{border:1px solid #ccc;padding:8px;margin:0;display:flex;flex-direction:column;gap:5px}"
+        + ".ag3d-group legend{font-size:12px;padding:0 4px}"
+        + ".ag3d-colorbtn{width:100%;height:26px;border:1px solid #888;cursor:pointer;font:12px 'Segoe UI',sans-serif}"
+        + ".ag3d-swatch{flex:0 0 44px;height:24px;border:1px solid #888;cursor:pointer;padding:0}"
+        + ".ag3d-foot{display:flex;justify-content:flex-end;gap:8px;padding:8px 10px;border-top:1px solid #ccc}"
+        + ".ag3d-foot button{width:82px;padding:5px 0;font:12px 'Segoe UI',sans-serif;cursor:pointer}"
+        + ".ag3d-foot button:disabled{color:#999;cursor:default}"
+        + ".ag3d-file{font-size:11px;color:#444;word-break:break-all}";
+      document.head.appendChild(style);
+      const btn = el("button", "ag3d-btn", "Properties");
+      btn.type = "button"; btn.id = "ag3dPropsBtn";
+      btn.addEventListener("click",
+        () => { if (sheetApi) sheetApi.open("Function"); });
+      document.body.appendChild(btn);
+      document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && sheetApi
+            && panelEl && panelEl.style.display === "block")
+          sheetApi.cancel();
+      });
+    }
+    panelEl = el("div", "ag3d-panel");
+    panelEl.style.display = "none";
+    const head = el("div", "ag3d-head");
+    head.appendChild(el("span", null, "ActiveGL3D Property Page"));
+    const closeBtn = el("button", null, "×");
+    closeBtn.type = "button"; closeBtn.title = "Close";
+    head.appendChild(closeBtn);
+    panelEl.appendChild(head);
+    // Two tab rows, as specified: Plane/Cursor/Color on the
+    // top row, Function..Graph3D on the bottom row.
+    const TAB_ROWS = [["Plane", "Cursor", "Color"],
+      ["Function", "General", "XAxis", "YAxis", "ZAxis", "Graph3D"]];
+    const PAGE_NAMES = TAB_ROWS[1].concat(TAB_ROWS[0]);
+    const tabs = el("div", "ag3d-tabs");
+    const pages = {}, tabBtns = {};
+    for (const rowNames of TAB_ROWS) {
+      const row = el("div", "ag3d-tabrow");
+      for (const name of rowNames) {
+        const b = el("button", null, name);
+        b.type = "button";
+        b.addEventListener("click", () => showPage(name));
+        row.appendChild(b); tabBtns[name] = b;
+      }
+      tabs.appendChild(row);
+    }
+    for (const name of PAGE_NAMES)
+      pages[name] = el("div", "ag3d-page");
+    panelEl.appendChild(tabs);
+    function showPage(name) {
+      sheetState.page = name;
+      for (const k in pages) {
+        pages[k].classList.toggle("on", k === name);
+        tabBtns[k].classList.toggle("on", k === name);
+      }
+    }
+    const opts = list => list.map(v => ({ value: v, label: v }));
+    const col = page => {
+      const c = el("div", "ag3d-col");
+      page.appendChild(c);
+      return c;
+    };
+    const row2 = (a, b) => {
+      const r = el("div", "ag3d-row2");
+      r.appendChild(a); if (b) r.appendChild(b);
+      return r;
+    };
+    const checkRow = (label, value, onChange) => {
+      const row = el("div", "ag3d-row ag3d-check");
+      const box = el("input"); box.type = "checkbox"; box.checked = value;
+      box.addEventListener("change", () => onChange(box.checked));
+      row.appendChild(box);
+      row.appendChild(el("label", null, label));
+      return row;
+    };
+    let radioSeq = 0;
+    const radioRow = (label, options, value, onChange) => {
+      const row = el("div", "ag3d-row");
+      row.style.flexWrap = "wrap";
+      if (label) row.appendChild(el("label", null, label));
+      const group = "ag3d-radio-" + (++radioSeq);
+      for (const o of options) {
+        const lab = el("label", null);
+        lab.style.flex = "none";
+        const r = el("input"); r.type = "radio";
+        r.name = group; r.checked = (o === value);
+        r.addEventListener("change", () => { if (r.checked) onChange(o); });
+        lab.appendChild(r);
+        lab.appendChild(document.createTextNode(" " + o));
+        row.appendChild(lab);
+      }
+      return row;
+    };
+    const sliderRow = (label, value, min, max, onChange) => {
+      const row = el("div", "ag3d-row");
+      row.appendChild(el("label", null, label));
+      const val = el("span", null, String(value));
+      val.style.flex = "0 0 28px";
+      const inp = el("input"); inp.type = "range";
+      inp.min = min; inp.max = max; inp.value = value;
+      inp.addEventListener("input", () => {
+        val.textContent = inp.value;
+        onChange(parseFloat(inp.value));
+      });
+      row.appendChild(val); row.appendChild(inp);
+      return row;
+    };
+    const pickColor = (value, onChange) => {
+      const inp = el("input"); inp.type = "color"; inp.value = value;
+      inp.style.display = "none";
+      document.body.appendChild(inp);
+      inp.addEventListener("input", () => onChange(inp.value));
+      inp.addEventListener("change", () => inp.remove());
+      inp.addEventListener("blur",
+        () => setTimeout(() => inp.remove(), 300));
+      inp.click();
+    };
+    const contrast = hex => {
+      const c = hexRgb(hex);
+      return (0.299*c[0] + 0.587*c[1] + 0.114*c[2]) > 0.55
+        ? "#000" : "#fff";
+    };
+    // Color page style: a button filled with its own color.
+    const colorButton = (label, value, onChange) => {
+      const b = el("button", "ag3d-colorbtn", label);
+      b.type = "button";
+      b.style.background = value;
+      b.style.color = contrast(value);
+      b.addEventListener("click", () => pickColor(value, v => {
+        value = v;
+        b.style.background = v;
+        b.style.color = contrast(v);
+        onChange(v);
+      }));
+      return b;
+    };
+    const swatchButton = (value, title, onChange) => {
+      const b = el("button", "ag3d-swatch");
+      b.type = "button"; b.title = title;
+      b.style.background = value;
+      b.addEventListener("click", () => pickColor(value, v => {
+        value = v; b.style.background = v; onChange(v);
+      }));
+      return b;
+    };
+    const buttonRow = (buttons) => {
+      const row = el("div", "ag3d-btns");
+      for (const [label, fn, disabled] of buttons) {
+        const b = el("button", null, label);
+        b.type = "button"; if (disabled) b.disabled = true;
+        b.addEventListener("click", fn);
+        row.appendChild(b);
+      }
+      return row;
+    };
+    const num = (inp, fn) => {
+      const v = parseFloat(inp.value);
+      if (isFinite(v)) fn(v);
+    };
+    const above = row => { row.classList.add("ag3d-above"); return row; };
+    const syncDbRef = inp => {
+      document.querySelectorAll(".ag3d-dbref").forEach(o => {
+        if (o !== inp) o.value = inp.value;
+      });
+    };
+    const dbRefRow = label => {
+      const row = inputRow(label || "DbReference", "text",
+        formatRef(props.dbReference), { spellcheck: "false" },
+        inp => num(inp, v => {
+          if (v > 0) { props.dbReference = v; syncDbRef(inp); }
+        }));
+      row.querySelector("input").classList.add("ag3d-dbref");
+      return row;
+    };
+
+    // ---- Function page (page4): list left, combos right ----
+    const functionChanged = () => {
+      functionMode = true;
+      // DLL re-converts and re-levels Y on a conversion
+      // change; a manual range from the old settings would
+      // clamp the new data flat.
+      props.yAxis.manual = false;
+    };
+    const fnLeft = col(pages.Function), fnRight = col(pages.Function);
+    const fnList = el("div", "ag3d-list");
+    const fnItem = el("div", "on");
+    const fnCheck = el("input"); fnCheck.type = "checkbox";
+    fnCheck.checked = props.functionVisible;
+    fnCheck.addEventListener("change",
+      () => { props.functionVisible = fnCheck.checked; });
+    fnItem.appendChild(fnCheck);
+    fnItem.appendChild(document.createTextNode(" " + props.functionName));
+    fnList.appendChild(fnItem);
+    fnLeft.appendChild(el("div", null, "Function List"));
+    fnLeft.appendChild(fnList);
+    fnLeft.appendChild(checkRow("CompareMode", props.compareMode,
+      v => { props.compareMode = v; }));
+    fnRight.appendChild(above(selectRow("Coordinate",
+      [{value:"Magnitude",label:"Magnitude"},{value:"Phase",label:"Phase"},
+       {value:"Real",label:"Real Part"},{value:"Imaginary",label:"Imaginary Part"},
+       {value:"Nyquist",label:"Nyquist"}],
+      props.coordinate, v => { props.coordinate = v; functionChanged(); })));
+    fnRight.appendChild(above(selectRow("Spectral Unit",
+      [{value:"PWR",label:"Power"},{value:"RMS",label:"Root Mean Square"},
+       {value:"PSD",label:"Power Spectral Density"},
+       {value:"RSD",label:"Root Spectral Density"},
+       {value:"ESD",label:"Energy Spectral Density"}],
+      props.spectral, v => { props.spectral = v; functionChanged(); })));
+    fnRight.appendChild(row2(
+      above(selectRow("Acoustic Weighting",
+        opts(["None","A","B","C","D","L"]), props.acoustic,
+        v => { props.acoustic = v; functionChanged(); })),
+      above(selectRow("jw Weighting",
+        [{value:"-2",label:"1/(jw)^2"},{value:"-1",label:"1/(jw)"},
+         {value:"0",label:"None"},{value:"1",label:"jw"},
+         {value:"2",label:"(jw)^2"}],
+        String(props.jw),
+        v => { props.jw = parseInt(v,10); functionChanged(); }))));
+    fnRight.appendChild(above(dbRefRow()));
+    fnRight.appendChild(above(selectRow("Graph Type",
+      opts(GRAPH_TYPES), props.graphType, v => {
+        props.graphType = v;
+        props.graphItems[props.activeGraph].graphType = v;
+      })));
+    fnRight.appendChild(el("p", "ag3d-note",
+      "Function settings convert the complex demo data with the "
+      + "original AvissFunctionEx math and the Y level follows "
+      + "at once. CompareMode draws a second mesh copy."));
+
+    // ---- General page (page5) ----
+    const genLeft = col(pages.General), genRight = col(pages.General);
+    genLeft.appendChild(checkRow("ChartTitle Visible",
+      props.titleVisible, v => { props.titleVisible = v; applyTitle(); }));
+    genLeft.appendChild(inputRow(null, "text", props.title, {},
+      inp => { props.title = inp.value; applyTitle(); }));
+    genLeft.appendChild(checkRow("ChartSubTitle Visible",
+      props.subtitleVisible, v => { props.subtitleVisible = v; applyTitle(); }));
+    genLeft.appendChild(inputRow(null, "text", props.subtitle, {},
+      inp => { props.subtitle = inp.value; applyTitle(); }));
+    genLeft.appendChild(checkRow("Colortable Visible",
+      props.colorTableVisible,
+      v => { props.colorTableVisible = v; applyColorTable(); }));
+    genLeft.appendChild(inputRow("ColorTable Width", "number",
+      props.colorTableWidth, {min:20,max:200},
+      inp => num(inp, v => { props.colorTableWidth = v; applyColorTable(); })));
+    genLeft.appendChild(inputRow("Color Number", "number",
+      props.colorNumber, {min:2,max:256},
+      inp => num(inp, v => {
+        props.colorNumber = Math.max(2, Math.min(256, Math.round(v))); })));
+    genLeft.appendChild(inputRow("Object Height", "number",
+      props.objectHeight, {min:0.1,max:3,step:0.05},
+      inp => num(inp, v => { props.objectHeight = v; })));
+    genLeft.appendChild(inputRow("Title Font Size", "number",
+      props.titleFontSize, {min:6,max:24},
+      inp => num(inp, v => { props.titleFontSize = v; applyTitle(); })));
+    genLeft.appendChild(inputRow("SubTitle Font Size", "number",
+      props.subtitleFontSize, {min:6,max:24},
+      inp => num(inp, v => { props.subtitleFontSize = v; applyTitle(); })));
+    const imgGroup = el("fieldset", "ag3d-group");
+    imgGroup.appendChild(el("legend", null, "Image Size"));
+    imgGroup.appendChild(row2(
+      inputRow("Width", "number", props.imageWidth, {min:16,max:4096},
+        inp => num(inp, v => {
+          props.imageWidth = Math.max(16, Math.min(4096, Math.round(v))); })),
+      buttonRow([["Copy", copyImage]])));
+    imgGroup.appendChild(row2(
+      inputRow("Height", "number", props.imageHeight, {min:16,max:4096},
+        inp => num(inp, v => {
+          props.imageHeight = Math.max(16, Math.min(4096, Math.round(v))); })),
+      buttonRow([["Print", () => window.print()]])));
+    imgGroup.appendChild(radioRow(null, ["Bitmapfile","Metafile"],
+      props.copyFileKind, v => { props.copyFileKind = v; }));
+    const dpiRow = inputRow("Bitmap File Resolution", "number",
+      props.bitmapDpi, {min:36,max:1200},
+      inp => num(inp, v => { props.bitmapDpi = v; }));
+    dpiRow.appendChild(el("span", null, "DPI"));
+    imgGroup.appendChild(dpiRow);
+    imgGroup.appendChild(buttonRow([["Save", saveImage]]));
+    genRight.appendChild(imgGroup);
+    genRight.appendChild(row2(
+      checkRow("Axis Arrow Visible", props.axisArrowVisible,
+        v => { props.axisArrowVisible = v; }),
+      selectRow(null,
+        opts(["Rotation","Picking","Translation","Zoom","ZoomWindow"]),
+        props.transformMode, v => { props.transformMode = v; })));
+    genRight.appendChild(checkRow("Memory save mode",
+      props.memorySaveMode, v => { props.memorySaveMode = v; }));
+    genRight.appendChild(row2(
+      checkRow("AxisConvert", props.axisConvert,
+        v => { props.axisConvert = v; }),
+      checkRow("TopView Mode", props.topViewMode, v => {
+        props.topViewMode = v;
+        if (v) { sheetState.prevElevation = elevation; elevation = 90; }
+        else elevation = sheetState.prevElevation;
+      })));
+    genRight.appendChild(inputRow("Axis Info Font Size", "number",
+      props.axisFontSize, {min:6,max:24},
+      inp => num(inp, v => {
+        props.axisFontSize = Math.max(6, Math.min(24, v)); })));
+
+    // ---- Axis pages (page6/7/8): values left, actions right --
+    function axisPage(page, cfg, name) {
+      const left = col(page), right = col(page);
+      const suffix = text => {
+        const sp = el("span", "ag3d-unit-" + name, text);
+        return sp;
+      };
+      const valueRow = (label, value, suffixEl, onChange) => {
+        const wrap = el("div", "ag3d-col");
+        wrap.style.gap = "2px";
+        wrap.appendChild(el("div", null, label));
+        const line = el("div", "ag3d-row");
+        const inp = el("input"); inp.type = "number";
+        inp.step = "any"; inp.value = value;
+        inp.addEventListener("input", () => num(inp, onChange));
+        line.appendChild(inp);
+        if (suffixEl) line.appendChild(suffixEl);
+        wrap.appendChild(line);
+        return wrap;
+      };
+      left.appendChild(valueRow("Maximum", cfg.max,
+        suffix(name === "Y" ? cfg.unit + " Pa" : cfg.unit),
+        v => { cfg.max = v; cfg.manual = true; }));
+      if (name === "Y") {
+        left.appendChild(valueRow("Range", cfg.range,
+          el("span", null, "dB"),
+          v => { cfg.range = v; cfg.manual = true; }));
+        const dbRow = above(dbRefRow("DBReference"));
+        dbRow.appendChild(el("span", null, "Pa"));
+        left.appendChild(dbRow);
+      } else {
+        left.appendChild(valueRow("Minimum", cfg.min,
+          suffix(cfg.unit),
+          v => { cfg.min = v; cfg.manual = true; }));
+      }
+      left.appendChild(radioRow(null,
+        name === "Y" ? ["Linear","Logarithmic","DB"]
+                     : ["Linear","Logarithmic","CPB"],
+        cfg.scale, v => {
+          if (name === "Y") {
+            // DLL: plain data -> no change at all; Function
+            // data -> re-convert and re-level (fields then
+            // refresh to the new Maximum/Range).
+            if (onYScaleChange(v)) {
+              sheetState.dirty = true;
+              rebuildSheet("YAxis");
+            }
+          } else {
+            cfg.scale = v;
+          }
+        }));
+      left.appendChild(row2(
+        above(selectRow("Number Format",
+          opts(["Engineering","Fixed","Scientific"]), cfg.format,
+          v => { cfg.format = v; })),
+        above(selectRow("Precision",
+          [4,3,5].map(n => ({value:String(n), label:n + " digits"})),
+          String(cfg.precision),
+          v => { cfg.precision = parseInt(v, 10); }))));
+      const unitRow = inputRow("Unit", "text", cfg.unit, {},
+        inp => {
+          cfg.unit = inp.value;
+          document.querySelectorAll(".ag3d-unit-" + name)
+            .forEach(sp => {
+              sp.textContent = name === "Y"
+                ? cfg.unit + " Pa" : cfg.unit;
+            });
+        });
+      return { left, right, unitRow };
+    }
+    {
+      const { right, unitRow } = axisPage(pages.XAxis, props.xAxis, "X");
+      right.appendChild(buttonRow([["AutoScale", () => {
+        props.xAxis.min = 0; props.xAxis.max = X_MAX;
+        props.xAxis.manual = false; rebuildSheet("XAxis");
+      }]]));
+      const viewBtns = buttonRow(
+        ["NONE","Freq2Order","Order2Freq"].map(mode => [mode, () => {
+          props.xAxisViewMode = mode; rebuildSheet("XAxis");
+        }]));
+      viewBtns.querySelectorAll("button").forEach(b => {
+        if (b.textContent === props.xAxisViewMode)
+          b.style.fontWeight = "700";
+      });
+      right.appendChild(viewBtns);
+      right.appendChild(unitRow);
+      right.appendChild(above(selectRow("XAxis Selection",
+        opts(["Nominal Value","Actual Value"]), props.xAxis.selection,
+        v => { props.xAxis.selection = v; })));
+      right.appendChild(checkRow("Visible", props.xAxis.visible,
+        v => { props.xAxis.visible = v; }));
+    }
+    {
+      const { right, unitRow } = axisPage(pages.YAxis, props.yAxis, "Y");
+      const auto = mode => () => {
+        props.yAxis.manual = false;
+        if (mode === "Max") { props.yAxis.manual = true;
+          props.yAxis.max = yHi; props.yAxis.range = yHi - yLo; }
+        if (mode === "MinMax") { props.yAxis.manual = true;
+          props.yAxis.max = yHi; props.yAxis.min = yLo;
+          props.yAxis.range = yHi - yLo; }
+        rebuildSheet("YAxis");
+      };
+      right.appendChild(buttonRow([["AutoScale", auto("Plain")]]));
+      right.appendChild(buttonRow(
+        [["AutoScale (InputRange)", auto("InputRange")]]));
+      right.appendChild(buttonRow([["AutoScale (Max)", auto("Max")]]));
+      right.appendChild(buttonRow(
+        [["AutoScale (MinMax)", auto("MinMax")]]));
+      right.appendChild(unitRow);
+      right.appendChild(checkRow("Visible", props.yAxis.visible,
+        v => { props.yAxis.visible = v; }));
+    }
+    {
+      const { right, unitRow } = axisPage(pages.ZAxis, props.zAxis, "Z");
+      right.appendChild(buttonRow([["AutoScale", () => {
+        props.zAxis.min = Z_MIN; props.zAxis.max = Z_MAX;
+        props.zAxis.manual = false; rebuildSheet("ZAxis");
+      }]]));
+      right.appendChild(unitRow);
+      right.appendChild(above(selectRow("ZAxis Selection",
+        opts(["Nominal Value","Actual Value"]), props.zAxis.selection,
+        v => { props.zAxis.selection = v; })));
+      right.appendChild(checkRow("Visible", props.zAxis.visible,
+        v => { props.zAxis.visible = v; }));
+    }
+
+    // ---- Graph3D page (page9): list left, settings right ----
+    const gLeft = col(pages.Graph3D), gRight = col(pages.Graph3D);
+    const gList = el("div", "ag3d-list tall");
+    props.graphItems.forEach((item, idx) => {
+      const row = el("div", idx === props.activeGraph ? "on" : "");
+      const box = el("input"); box.type = "checkbox";
+      box.checked = item.visible;
+      box.addEventListener("change",
+        () => { item.visible = box.checked; });
+      row.appendChild(box);
+      row.appendChild(document.createTextNode(" " + item.title));
+      row.addEventListener("click", e => {
+        if (e.target !== box) {
+          props.activeGraph = idx; rebuildSheet("Graph3D");
+        }
+      });
+      gList.appendChild(row);
+    });
+    gLeft.appendChild(gList);
+    gLeft.appendChild(buttonRow([
+      ["Add", () => {
+        const item = defaultGraphItem();
+        item.title = props.functionName;
+        props.graphItems.push(item);
+        props.activeGraph = props.graphItems.length - 1;
+        rebuildSheet("Graph3D");
+      }],
+      ["Delete", () => {
+        if (props.graphItems.length > 1) {
+          props.graphItems.splice(props.activeGraph, 1);
+          props.activeGraph = 0; rebuildSheet("Graph3D");
+        }
+      }, props.graphItems.length <= 1]]));
+    const gi = props.graphItems[props.activeGraph];
+    const lightPos = el("div", "ag3d-col");
+    lightPos.style.display = "none";
+    lightPos.appendChild(inputRow("Light X", "number", gi.lightX, {},
+      inp => num(inp, v => { gi.lightX = v; })));
+    lightPos.appendChild(inputRow("Light Y", "number", gi.lightY, {},
+      inp => num(inp, v => { gi.lightY = v; })));
+    lightPos.appendChild(inputRow("Light Z", "number", gi.lightZ, {},
+      inp => num(inp, v => { gi.lightZ = v; })));
+    gRight.appendChild(row2(
+      checkRow("Light", gi.light, v => { gi.light = v; }),
+      buttonRow([["Light Position", () => {
+        lightPos.style.display =
+          lightPos.style.display === "none" ? "" : "none";
+      }]])));
+    gRight.appendChild(lightPos);
+    gRight.appendChild(row2(
+      checkRow("Blending", gi.blending, v => { gi.blending = v; }),
+      checkRow("Antialiasing", gi.antialiasing, v => {
+        gi.antialiasing = v; applyAntialiasing(); })));
+    gRight.appendChild(row2(
+      checkRow("Phong", gi.phong, v => { gi.phong = v; }),
+      checkRow("Mesh", gi.mesh, v => { gi.mesh = v; props.mesh = v; })));
+    gRight.appendChild(selectRow("GraphType", opts(GRAPH_TYPES),
+      gi.graphType, v => { gi.graphType = v; props.graphType = v; }));
+    gRight.appendChild(row2(el("span", null, "Color"),
+      radioRow(null, ["Smooth","Flat"], gi.colorMode,
+        v => { gi.colorMode = v; props.colorMode = v; })));
+    // Plain button, as in the DLL dialog: the click opens
+    // the color picker; the button is not filled magenta.
+    gRight.appendChild(buttonRow([["Color", () =>
+      pickColor(gi.color, v => { gi.color = v; })]]));
+    gRight.appendChild(sliderRow("Ambient", gi.ambient, 0, 255,
+      v => { gi.ambient = v; }));
+    gRight.appendChild(sliderRow("Diffuse", gi.diffuse, 0, 255,
+      v => { gi.diffuse = v; }));
+    gRight.appendChild(sliderRow("Alpha", gi.alpha, 0, 255,
+      v => { gi.alpha = v; }));
+
+    // ---- Plane page (page1): list left, settings right ----
+    const pLeft = col(pages.Plane), pRight = col(pages.Plane);
+    const planeList = el("div", "ag3d-list tall");
+    for (const name of ["Front","Back","Left","Right","Top","Bottom"]) {
+      const row = el("div", name === props.selectedPlane ? "on" : "");
+      const box = el("input"); box.type = "checkbox";
+      box.checked = props.planes[name].visible;
+      box.addEventListener("change",
+        () => { props.planes[name].visible = box.checked; });
+      row.appendChild(box);
+      row.appendChild(document.createTextNode(" " + name + " Plane"));
+      row.addEventListener("click", e => {
+        if (e.target !== box) {
+          props.selectedPlane = name; rebuildSheet("Plane");
+        }
+      });
+      planeList.appendChild(row);
+    }
+    pLeft.appendChild(planeList);
+    pLeft.appendChild(buttonRow([["Default", () => {
+      props.planes = { Front:defaultPlane(false),
+        Back:defaultPlane(true), Left:defaultPlane(true),
+        Right:defaultPlane(true), Top:defaultPlane(false),
+        Bottom:defaultPlane(true) };
+      for (const name in planeTex) delete planeTex[name];
+      rebuildSheet("Plane");
+    }]]));
+    const pl = props.planes[props.selectedPlane];
+    const transRow = el("div", "ag3d-row");
+    const transCheck = checkRow("Transparent", pl.transparent,
+      v => { pl.transparent = v; });
+    transCheck.style.flex = "0 0 auto";
+    transRow.appendChild(transCheck);
+    const alphaVal = el("span", null, String(pl.alpha));
+    alphaVal.style.flex = "0 0 28px";
+    const alphaSlider = el("input"); alphaSlider.type = "range";
+    alphaSlider.min = 0; alphaSlider.max = 255;
+    alphaSlider.value = pl.alpha;
+    alphaSlider.addEventListener("input", () => {
+      pl.alpha = parseFloat(alphaSlider.value);
+      alphaVal.textContent = alphaSlider.value;
+    });
+    transRow.appendChild(alphaVal);
+    transRow.appendChild(alphaSlider);
+    pRight.appendChild(transRow);
+    pRight.appendChild(checkRow("Texture", pl.texture, v => {
+      pl.texture = v;
+      if (v) { pl.visible = true; rebuildSheet("Plane"); }
+    }));
+    const fileInp = el("input"); fileInp.type = "file";
+    fileInp.accept = "image/*";
+    fileInp.style.display = "none";
+    fileInp.addEventListener("change", () => {
+      const f = fileInp.files && fileInp.files[0];
+      fileInp.value = "";
+      if (!f) return;
+      const planeName = props.selectedPlane;
+      const target = props.planes[planeName];
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = () => {
+        planeTex[planeName] = { img: img, glTex: null, dirty: true,
+          dataUrl: encodePlaneImage(img) };
+        target.textureName = f.name;
+        target.texture = true;
+        target.visible = true;
+        // A near wall (Front/Top) would hide the surface
+        // behind an opaque bitmap; start translucent so
+        // the Alpha slider is in effect right away.
+        target.transparent = true;
+        URL.revokeObjectURL(url);
+        rebuildSheet("Plane");
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        alert("Could not load image: " + f.name);
+      };
+      img.src = url;
+    });
+    pRight.appendChild(fileInp);
+    pRight.appendChild(buttonRow(
+      [["Load Bitmap", () => fileInp.click()]]));
+    pRight.appendChild(el("div", "ag3d-file",
+      "Texture File: " + (pl.textureName || "(none)")));
+    pRight.appendChild(el("div", null, "Adjust Plane"));
+    pRight.appendChild(row2(
+      buttonRow([["Flip horizontal", () => { pl.flipH = !pl.flipH; }]]),
+      buttonRow([["Flip vertical", () => { pl.flipV = !pl.flipV; }]])));
+    pRight.appendChild(row2(
+      buttonRow([["Rotate CW",
+        () => { pl.rotate = (pl.rotate + 1) % 4; }]]),
+      buttonRow([["Rotate CCW",
+        () => { pl.rotate = (pl.rotate + 3) % 4; }]])));
+    const planeColorRow = el("div", "ag3d-row");
+    planeColorRow.appendChild(el("label", null, "Back Color"));
+    planeColorRow.appendChild(
+      swatchButton(pl.color, "Back Color", v => { pl.color = v; }));
+    planeColorRow.appendChild(
+      checkRow("AutoYZ", props.autoYZ, v => { props.autoYZ = v; }));
+    pRight.appendChild(planeColorRow);
+    pRight.appendChild(selectRow("Gridline Style",
+      opts(["Solid","Dash","Dot","DashDot","DashDotDot"]), pl.gridStyle,
+      v => { pl.gridStyle = v; }));
+    const gridRow = inputRow("Gridline Width", "number", pl.gridWidth,
+      {min:1,max:10},
+      inp => num(inp, v => {
+        pl.gridWidth = Math.max(1, Math.min(10, v)); }));
+    gridRow.appendChild(
+      swatchButton(pl.gridColor, "Gridline Color",
+        v => { pl.gridColor = v; }));
+    pRight.appendChild(gridRow);
+
+    // ---- Cursor page (page2) ----
+    const cLeft = col(pages.Cursor), cRight = col(pages.Cursor);
+    const cursorGroup = el("fieldset", "ag3d-group");
+    cursorGroup.appendChild(el("legend", null, "Cursor"));
+    for (const name of ["X","Z","Add"]) {
+      const c = props.cursors[name];
+      const row = el("div", "ag3d-row");
+      const lab = el("label", null, name + " Cursor");
+      lab.style.flex = "0 0 58px";
+      row.appendChild(lab);
+      const box = el("input"); box.type = "checkbox";
+      box.checked = c.visible;
+      box.addEventListener("change", () => { c.visible = box.checked; });
+      row.appendChild(box);
+      row.appendChild(el("span", null, "Visible"));
+      const sel = el("select");
+      for (const o of ["Solid","Dash","Dot","DashDot","DashDotDot"]) {
+        const opt = el("option", null, o); opt.value = o;
+        if (o === c.style) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => { c.style = sel.value; });
+      row.appendChild(sel);
+      cursorGroup.appendChild(row);
+    }
+    cLeft.appendChild(cursorGroup);
+    const graphInfoRow = above(inputRow("Graph Information", "text",
+      props.graphInfo, {}, inp => { props.graphInfo = inp.value; }));
+    cLeft.appendChild(graphInfoRow);
+    const cursorInfoRow = checkRow("Cursor info.", props.cursorInfo,
+      v => { props.cursorInfo = v; });
+    const cursorInfoBox = cursorInfoRow.querySelector("input");
+    const markCursorInfo = () => {
+      props.cursorInfo = true;
+      cursorInfoBox.checked = true;
+    };
+    cRight.appendChild(row2(cursorInfoRow,
+      checkRow("ViewAllData", props.viewAllData, v => {
+        props.viewAllData = v;
+        if (v) markCursorInfo();
+      })));
+    const itemGroup = el("fieldset", "ag3d-group");
+    const itemDefs = [["indices","Cursor Indices"],
+      ["values","Cursor Values"],
+      ["deltaMax","DeltaMaximumValue Class"],
+      ["deltaMin","DeltaMinimumValue Class"],
+      ["maximum","Maximum Value"],["minimum","MinimumValue"],
+      ["reverberation","ReverberationTime"]];
+    for (const [key, label] of itemDefs)
+      itemGroup.appendChild(checkRow(label, props.cursorItems[key],
+        v => { props.cursorItems[key] = v; if (v) markCursorInfo(); }));
+    cRight.appendChild(itemGroup);
+    cRight.appendChild(checkRow("View Graph Information",
+      props.graphInfoVisible, v => { props.graphInfoVisible = v; }));
+    cRight.appendChild(buttonRow([["Graph Information Edit", () => {
+      const inp = graphInfoRow.querySelector("input");
+      inp.focus(); inp.select();
+    }]]));
+    cRight.appendChild(inputRow("CursorInfo Width", "number",
+      props.cursorInfoWidth, {min:1,max:10},
+      inp => num(inp, v => {
+        props.cursorInfoWidth = Math.max(1, Math.min(10, v)); })));
+    cRight.appendChild(checkRow("Show Cursor Info. Automatically",
+      props.autoCursorView, v => { props.autoCursorView = v; }));
+
+    // ---- Color page (page3): six buttons left, five right --
+    const colLeft = col(pages.Color), colRight = col(pages.Color);
+    const colorDefs = [["controlBack","Control Back Color"],
+      ["graphBack","Graph Back Color"],["graphLine","Graph Line Color"],
+      ["xCursor","X Cursor Color"],["yCursor","Y Cursor Color"],
+      ["addCursor","Add Cursor Color"],["titleFont","Title Font Color"],
+      ["title1Font","Title1 Font Color"],["xAxisFont","XAxis Font Color"],
+      ["yAxisFont","YAxis Font Color"],["zAxisFont","ZAxis Font Color"]];
+    colorDefs.forEach(([key, label], idx) => {
+      const b = colorButton(label, props.colors[key], v => {
+        props.colors[key] = v; applyColors();
+      });
+      (idx < 6 ? colLeft : colRight).appendChild(b);
+    });
+
+    for (const k in pages) panelEl.appendChild(pages[k]);
+
+    // ---- Footer: OK / Cancel / Apply (original captions) ----
+    const foot = el("div", "ag3d-foot");
+    const okBtn = el("button", null, "확인");
+    const cancelBtn = el("button", null, "취소");
+    const applyBtn = el("button", null, "적용(A)");
+    for (const b of [okBtn, cancelBtn, applyBtn]) b.type = "button";
+    const updateApply = () => { applyBtn.disabled = !sheetState.dirty; };
+    okBtn.addEventListener("click", () => {
+      takeSnapshot(); saveState(); close();
+    });
+    cancelBtn.addEventListener("click", () => cancel());
+    applyBtn.addEventListener("click", () => {
+      takeSnapshot(); saveState(); updateApply();
+    });
+    foot.appendChild(okBtn);
+    foot.appendChild(cancelBtn);
+    foot.appendChild(applyBtn);
+    panelEl.appendChild(foot);
+    document.body.appendChild(panelEl);
+    const markDirty = e => {
+      if (e.target.closest(".ag3d-foot")
+          || e.target.closest(".ag3d-tabs")
+          || e.target.closest(".ag3d-head")) return;
+      if (!sheetState.dirty) {
+        sheetState.dirty = true;
+        updateApply();
+      }
+    };
+    panelEl.addEventListener("input", markDirty);
+    panelEl.addEventListener("change", markDirty);
+    panelEl.addEventListener("click", markDirty);
+    const open = page => {
+      if (!sheetState.open && !sheetState.rebuilding)
+        takeSnapshot();
+      sheetState.rebuilding = false;
+      sheetState.open = true;
+      panelEl.style.display = "block";
+      showPage(page || sheetState.page);
+      updateApply();
+    };
+    const close = () => {
+      sheetState.open = false;
+      panelEl.style.display = "none";
+    };
+    const cancel = () => {
+      restoreSnapshot();
+      rebuildSheet(sheetState.page);
+      if (sheetApi) sheetApi.close();
+    };
+    closeBtn.addEventListener("click", cancel);
+    showPage(sheetState.page);
+    updateApply();
+    return { open, close, cancel, showPage };
+  }
+
+  // ---- Init --------------------------------------------------
+  function makeProgram(vsSrc, fsSrc) {
+    const sh = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s); return s;
+    };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    return p;
+  }
+  function init() {
+    canvas = document.getElementById("gl");
+    gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
+    if (!gl) { document.body.textContent = "WebGL2 not available"; return; }
+    prog = makeProgram(
+      "#version 300 es\nlayout(location=0) in vec3 p;\n"
+      + "layout(location=1) in vec4 c;\nuniform mat4 m;\nout vec4 vc;\n"
+      + "void main(){ vc=c; gl_Position=m*vec4(p,1.0); }",
+      "#version 300 es\nprecision mediump float;\nin vec4 vc;\n"
+      + "out vec4 o;\nvoid main(){ o=vc; }");
+    mvpLoc = gl.getUniformLocation(prog, "m");
+    texProg = makeProgram(
+      "#version 300 es\nlayout(location=0) in vec3 p;\n"
+      + "layout(location=1) in vec2 uv;\nout vec2 vuv;\n"
+      + "void main(){ vuv=uv; gl_Position=vec4(p,1.0); }",
+      "#version 300 es\nprecision mediump float;\nin vec2 vuv;\n"
+      + "uniform sampler2D tex;\nuniform float alpha;\nout vec4 o;\n"
+      + "void main(){ vec4 c=texture(tex,vuv);"
+      + " o=vec4(c.rgb, c.a*alpha); }");
+    texLoc = gl.getUniformLocation(texProg, "tex");
+    texAlphaLoc = gl.getUniformLocation(texProg, "alpha");
+
+    const restored = loadSavedState();
+    const titleEl = document.getElementById("title");
+    if (!restored && titleEl && titleEl.textContent.trim())
+      props.title = titleEl.textContent.trim();
+    const subEl = document.getElementById("subtitle");
+    if (!restored && subEl && subEl.textContent.trim())
+      props.subtitle = subEl.textContent.trim();
+    applyTitle(); applyColors(); applyColorTable();
+    applyAntialiasing();
+    sheetApi = buildPropertySheet(); const sheet = sheetApi;
+    canvas.addEventListener("contextmenu", e => {
+      e.preventDefault();
+      let page = "Function";
+      for (const panel of lastPanels) {
+        if (panel.hidden || !panel.quad) continue;
+        // Point-in-quad test (two triangles).
+        const q=panel.quad, x=e.offsetX, y=e.offsetY;
+        const tri=(a,b,c)=>{
+          const d=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+          if(!d) return false;
+          const u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/d;
+          const v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/d;
+          return u>=0&&v>=0&&u+v<=1;
+        };
+        if (tri(q[0],q[1],q[2])||tri(q[0],q[2],q[3])) {
+          page = panel.name+"Axis"; break;
+        }
+      }
+      sheet.open(page);
+    });
+
+    const resize = () => {
+      canvas.width = Math.max(1, Math.round(
+        canvas.clientWidth * devicePixelRatio));
+      canvas.height = Math.max(1, Math.round(
+        canvas.clientHeight * devicePixelRatio));
+    };
+    new ResizeObserver(resize).observe(canvas); resize();
+    let dragging = false, lx = 0, ly = 0;
+    canvas.addEventListener("pointerdown", e => {
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      if (e.ctrlKey || props.transformMode==="Picking") {
+        pick(e.offsetX, e.offsetY); dragging = "pick";
+      }
+      else { dragging = true; lx = e.clientX; ly = e.clientY; }
+      canvas.focus();
+    });
+    canvas.addEventListener("pointermove", e => {
+      if (dragging === "pick") {
+        if (e.ctrlKey || props.transformMode==="Picking")
+          pick(e.offsetX, e.offsetY);
+        return;
+      }
+      if (!dragging) return;
+      if (props.transformMode==="Translation") {
+        panX += (e.clientX-lx)*0.003; panY -= (e.clientY-ly)*0.003;
+      } else if (props.transformMode==="Zoom"
+          || props.transformMode==="ZoomWindow") {
+        zoom = Math.max(0.3, Math.min(4, zoom*(1-(e.clientY-ly)*0.005)));
+      } else {
+        azimuth -= (e.clientX - lx) * 0.4;
+        elevation = Math.max(-90, Math.min(90,
+          elevation + (e.clientY - ly) * 0.4));
+      }
+      lx = e.clientX; ly = e.clientY;
+    });
+    canvas.addEventListener("pointerup", () => dragging = false);
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      zoom = Math.max(0.3, Math.min(4, zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
+    }, { passive: false });
+    canvas.tabIndex = 0;
+    canvas.addEventListener("keydown", e => {
+      const step = e.shiftKey ? 10 : 1;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (!paused) { paused = true; pauseStart = performance.now(); }
+        else { paused = false; pauseAccum += performance.now() - pauseStart; }
+      } else if (e.key === "f" || e.key === "F") {
+        functionMode = !functionMode;
+      } else if (e.key.startsWith("Arrow")) {
+        e.preventDefault();
+        if (!cursor) cursor = { i: 40, j: 40 };
+        if (e.key === "ArrowLeft") cursor.i -= step;
+        if (e.key === "ArrowRight") cursor.i += step;
+        if (e.key === "ArrowUp") cursor.j += step;
+        if (e.key === "ArrowDown") cursor.j -= step;
+        cursor.i = Math.max(0, Math.min(NX - 1, cursor.i));
+        cursor.j = Math.max(0, Math.min(NZ - 1, cursor.j));
+      }
+    });
+    startTime = performance.now();
+    requestAnimationFrame(draw);
+  }
+  const api = {
+    init,
+    canvas: () => canvas,
+    properties: () => props,
+    // Pure-logic hooks for headless tests.
+    _test: { convertValue, formatTick, formatRef, niceRange,
+             manualTicks, computePanels, computeLayout,
+             axisArrowGeometry, arrowMetrics, acousticWeighting,
+             props, planeTextureCorners, planeTextureUV,
+             planeTextureAlpha, planeTextureVisible,
+             anyPlaneTexture, planeTex,
+             serializeState, applySavedState, mergeProps,
+             buildBuffer, computeHeights, yFraction, yAxisTitle,
+             yAxisTicks, onYScaleChange, encodePlaneImage,
+             restorePlaneImages,
+             setFunctionMode: v => { functionMode = !!v; },
+             getFunctionMode: () => functionMode,
+             getYRange: () => ({ lo: yLo, hi: yHi, ticks: yTicks }),
+             loadSavedState, saveState, SETTINGS_KEY }
+  };
+  if (typeof window !== "undefined") window.ActiveGL3D = api;
+  if (typeof module !== "undefined" && module.exports)
+    module.exports = api;
+})();

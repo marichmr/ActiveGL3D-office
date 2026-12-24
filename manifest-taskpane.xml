@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Task pane add-in: Word / Excel / PowerPoint.
+     Word cannot host a live content add-in, so in Word the graph
+     runs in the task pane and a snapshot image can be inserted
+     into the document. Hosted on GitHub Pages. -->
+<OfficeApp
+  xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+  xsi:type="TaskPaneApp">
+  <Id>7b3f2a10-4c5d-4e8a-9b1f-2d6a8c0e5f32</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>AVISS</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="ActiveGL3D Graph" />
+  <Description DefaultValue="Live 3D graph in the task pane; insert a snapshot into the document." />
+  <IconUrl DefaultValue="https://marichmr.github.io/ActiveGL3D-office/assets/icon-32.png" />
+  <HighResolutionIconUrl DefaultValue="https://marichmr.github.io/ActiveGL3D-office/assets/icon-80.png" />
+  <SupportUrl DefaultValue="http://www.aviss.com/active_gl.jsp" />
+  <Hosts>
+    <Host Name="Document" />
+    <Host Name="Workbook" />
+    <Host Name="Presentation" />
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://marichmr.github.io/ActiveGL3D-office/src/taskpane.html" />
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+</OfficeApp>

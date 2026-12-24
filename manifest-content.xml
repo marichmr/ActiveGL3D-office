@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Content add-in: live graph embedded in the document.
+     Supported hosts: Excel (Workbook) and PowerPoint (Presentation).
+     Word does not support content add-ins; use manifest-taskpane.xml.
+     Hosted on GitHub Pages. -->
+<OfficeApp
+  xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+  xsi:type="ContentApp">
+  <Id>7b3f2a10-4c5d-4e8a-9b1f-2d6a8c0e5f31</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>AVISS</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="ActiveGL3D Graph" />
+  <Description DefaultValue="Live 3D graph (rotate, zoom, pick) embedded in the document." />
+  <IconUrl DefaultValue="https://marichmr.github.io/ActiveGL3D-office/assets/icon-32.png" />
+  <HighResolutionIconUrl DefaultValue="https://marichmr.github.io/ActiveGL3D-office/assets/icon-80.png" />
+  <SupportUrl DefaultValue="http://www.aviss.com/active_gl.jsp" />
+  <Hosts>
+    <Host Name="Workbook" />
+    <Host Name="Presentation" />
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://marichmr.github.io/ActiveGL3D-office/src/content.html" />
+    <RequestedWidth>640</RequestedWidth>
+    <RequestedHeight>480</RequestedHeight>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+</OfficeApp>
