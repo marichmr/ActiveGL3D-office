@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v20: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v23: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -76,6 +76,18 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
+// v23 adds the 2D live graph object and multi-object
+// workbooks (active reporting): NVHLab can embed several
+// 2D/3D objects in one Excel file, each object carrying
+// its own payload in its own webextension property bag
+// (document settings are per add-in instance) plus its
+// own custom XML part tagged with an object id. A 2D
+// payload (graphType "2d", series lines) is drawn on a
+// 2D canvas overlay with cursor, wheel zoom, drag pan
+// and double-click reset; a 3D payload keeps the
+// rotatable surface. The custom XML fallback matches the
+// payload by object id, so objects never show each
+// other's data.
 // v20 keeps the NVHLab payload never loading on init
 // (loadNvhlabPayload was only called on property-sheet
 // Cancel) and stops the shared webview localStorage from
@@ -396,6 +408,9 @@
   let azimuth = -10, elevation = 70, zoom = 1.0;
   let paused = false, functionMode = false;
   let externalData = null; // NVHLab payload surface (v17)
+  // 2D live object state (v23).
+  let mode2d = false, data2d = null, view2d = null;
+  let cursor2d = null, overlay2d = null;
   let heights = new Float32Array(NX * NZ);
   let waves = [];
   let nextWaveSpawn = 0;
@@ -2065,7 +2080,7 @@
     // Never let one bad frame kill the loop: a throw here
     // used to stop requestAnimationFrame and freeze the
     // display until reload.
-    try { drawFrame(); }
+    try { if (mode2d) draw2dFrame(); else drawFrame(); }
     catch (err) {
       if (!draw.reported) {
         draw.reported = true;
@@ -2219,6 +2234,10 @@
   // when isDb), row-major nz rows of nx.
   function applyNvhlabPayload(data) {
     if (!data || typeof data !== "object") return false;
+    if (data.graphType === "2d" || Array.isArray(data.series))
+      return apply2dPayload(data);
+    mode2d = false; data2d = null;
+    if (overlay2d) overlay2d.style.display = "none";
     const nx = data.nx | 0, nz = data.nz | 0;
     const values = data.values;
     if (nx < 2 || nz < 1 || !Array.isArray(values)
@@ -2307,6 +2326,17 @@
       return false;
     };
     if (fromSettings()) { finish(true); return; }
+    // Which object is this instance? The property bag
+    // carries the id beside the payload; the custom XML
+    // fallback must pick the part with the same id, since
+    // a workbook can hold several graph objects.
+    let wantedId = "";
+    try {
+      const st = officeSettings();
+      if (st) wantedId = String(st.get("nvhlabObjectId") || "");
+    } catch (err) { /* no id: first payload wins */ }
+    const matches = data => !!data
+      && (!wantedId || String(data.objectId || "") === wantedId);
     const fromWordApi = () => {
       try {
         const doc = window.Office && Office.context
@@ -2321,10 +2351,20 @@
             if (!parts || !parts.length) {
               finish(false); return;
             }
-            parts[0].getXmlAsync(r2 => {
-              const data = payloadFromXml(r2 && r2.value);
-              finish(!!(data && applyNvhlabPayload(data)));
-            });
+            let index = 0;
+            const next = () => {
+              if (index >= parts.length) {
+                finish(false); return;
+              }
+              parts[index++].getXmlAsync(r2 => {
+                const data = payloadFromXml(r2 && r2.value);
+                if (matches(data)
+                    && applyNvhlabPayload(data))
+                  finish(true);
+                else next();
+              });
+            };
+            next();
           });
       } catch (err) { finish(false); }
     };
@@ -2342,11 +2382,16 @@
           await ctx.sync();
           if (!parts.items || !parts.items.length)
             return false;
-          const xml = parts.items[0].xml;
-          xml.load("value");
-          await ctx.sync();
-          const data = payloadFromXml(xml.value);
-          return !!(data && applyNvhlabPayload(data));
+          for (const part of parts.items) {
+            const xml = part.xml;
+            xml.load("value");
+            await ctx.sync();
+            const data = payloadFromXml(xml.value);
+            if (matches(data)
+                && applyNvhlabPayload(data))
+              return true;
+          }
+          return false;
         }).then(ok => { if (ok) finish(true);
                         else fromWordApi(); })
           .catch(() => fromWordApi());
@@ -2354,6 +2399,324 @@
       }
     } catch (err) { /* fall through to Word API */ }
     fromWordApi();
+  }
+
+
+  // ---- 2D live graph object (v23) ---------------------------
+  // A 2D NVHLab payload carries series lines (display
+  // values, dB when isDb) on a shared X axis. It is drawn
+  // on a 2D canvas overlaying the WebGL canvas: axes with
+  // grid and ticks, one polyline per series, legend,
+  // click cursor with readout, wheel zoom about the
+  // pointer, drag pan, double-click / Home resets the
+  // view, arrow keys move the cursor. The full ActiveGL2D
+  // property pages stay in NVHLab; the object shows the
+  // embedded data live in the report.
+  const SERIES_COLORS = ["#1f77b4", "#d62728", "#2ca02c",
+    "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2"];
+  function apply2dPayload(data) {
+    if (!data || !Array.isArray(data.series)
+        || !data.series.length) return false;
+    const series = [];
+    let count = 0, yLo2 = Infinity, yHi2 = -Infinity;
+    for (const entry of data.series) {
+      if (!entry || !Array.isArray(entry.values)
+          || entry.values.length < 2) continue;
+      const values = entry.values.map(v => +v || 0);
+      count = Math.max(count, values.length);
+      for (const v of values) {
+        if (v < yLo2) yLo2 = v;
+        if (v > yHi2) yHi2 = v;
+      }
+      series.push({ name: String(entry.name || "Series"),
+                    values });
+    }
+    if (!series.length || count < 2) return false;
+    const xFirst = isFinite(data.xFirst) ? +data.xFirst : 0;
+    const xDelta = isFinite(data.xDelta) && +data.xDelta !== 0
+      ? +data.xDelta : 1;
+    if (!(yHi2 > yLo2)) { yHi2 = yLo2 + 1; }
+    const pad = (yHi2 - yLo2) * 0.05;
+    data2d = {
+      series, count, xFirst, xDelta,
+      xUnit: String(data.xUnit || ""),
+      yUnit: data.isDb ? "dB"
+        : String(data.amplitudeUnit || ""),
+      name: String(data.name || data.title || "NVHLab graph"),
+      objectId: String(data.objectId || "")
+    };
+    view2d = {
+      x0: xFirst, x1: xFirst + xDelta * (count - 1),
+      y0: yLo2 - pad, y1: yHi2 + pad
+    };
+    if (view2d.x1 < view2d.x0) {
+      const t = view2d.x0; view2d.x0 = view2d.x1;
+      view2d.x1 = t;
+    }
+    cursor2d = null;
+    mode2d = true;
+    externalData = { name: data2d.name };
+    functionMode = false;
+    if (data.title) props.title = String(data.title);
+    if (data.subtitle) props.subtitle = String(data.subtitle);
+    ensureOverlay2d();
+    return true;
+  }
+  function ensureOverlay2d() {
+    if (overlay2d || !canvas || !canvas.parentNode) return;
+    overlay2d = document.createElement("canvas");
+    overlay2d.id = "gl2d";
+    overlay2d.style.cssText =
+      "position:absolute;display:none;outline:none;"
+      + "touch-action:none;";
+    overlay2d.tabIndex = 0;
+    canvas.parentNode.appendChild(overlay2d);
+    let drag = null;
+    const plotRect = () => overlay2d._plot
+      || { x: 0, y: 0, w: 1, h: 1 };
+    const xAt = px => {
+      const r = plotRect();
+      return view2d.x0 + (px - r.x) / Math.max(1, r.w)
+        * (view2d.x1 - view2d.x0);
+    };
+    const setCursorAt = px => {
+      const x = xAt(px);
+      let index = Math.round(
+        (x - data2d.xFirst) / data2d.xDelta);
+      index = Math.max(0, Math.min(data2d.count - 1, index));
+      cursor2d = index;
+    };
+    overlay2d.addEventListener("pointerdown", e => {
+      try { overlay2d.setPointerCapture(e.pointerId); }
+      catch (err) {}
+      drag = { x: e.clientX, y: e.clientY,
+               view: Object.assign({}, view2d),
+               moved: false };
+      setCursorAt(e.offsetX);
+      overlay2d.focus();
+    });
+    overlay2d.addEventListener("pointermove", e => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      if (!drag.moved) { setCursorAt(e.offsetX); return; }
+      const r = plotRect();
+      const xSpan = drag.view.x1 - drag.view.x0;
+      const ySpan = drag.view.y1 - drag.view.y0;
+      const shiftX = -dx / Math.max(1, r.w) * xSpan;
+      const shiftY = dy / Math.max(1, r.h) * ySpan;
+      view2d.x0 = drag.view.x0 + shiftX;
+      view2d.x1 = drag.view.x1 + shiftX;
+      view2d.y0 = drag.view.y0 + shiftY;
+      view2d.y1 = drag.view.y1 + shiftY;
+    });
+    overlay2d.addEventListener("pointerup", () => {
+      drag = null;
+    });
+    overlay2d.addEventListener("wheel", e => {
+      e.preventDefault();
+      if (!view2d) return;
+      const factor = e.deltaY < 0 ? 0.85 : 1 / 0.85;
+      const cx = xAt(e.offsetX);
+      view2d.x0 = cx + (view2d.x0 - cx) * factor;
+      view2d.x1 = cx + (view2d.x1 - cx) * factor;
+      if (e.shiftKey) {
+        const cy = (view2d.y0 + view2d.y1) / 2;
+        view2d.y0 = cy + (view2d.y0 - cy) * factor;
+        view2d.y1 = cy + (view2d.y1 - cy) * factor;
+      }
+    }, { passive: false });
+    overlay2d.addEventListener("dblclick", () => {
+      if (data2d) apply2dPayload({
+        graphType: "2d", series: data2d.series,
+        xFirst: data2d.xFirst, xDelta: data2d.xDelta,
+        xUnit: data2d.xUnit, name: data2d.name,
+        objectId: data2d.objectId,
+        isDb: data2d.yUnit === "dB",
+        amplitudeUnit: data2d.yUnit,
+        title: props.title, subtitle: props.subtitle
+      });
+    });
+    overlay2d.addEventListener("contextmenu", e => {
+      e.preventDefault();
+    });
+    overlay2d.addEventListener("keydown", e => {
+      if (!data2d) return;
+      const step = e.shiftKey ? 10 : 1;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        if (cursor2d === null) cursor2d = 0;
+        cursor2d = Math.max(0, Math.min(
+          data2d.count - 1,
+          cursor2d + (e.key === "ArrowRight" ? step : -step)));
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        overlay2d.dispatchEvent(new Event("dblclick"));
+      }
+    });
+  }
+  function tickStep(range, target) {
+    const raw = Math.abs(range) / Math.max(1, target);
+    if (!(raw > 0) || !isFinite(raw)) return 1;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const norm = raw / mag;
+    return (norm < 1.5 ? 1 : norm < 3.5 ? 2
+            : norm < 7.5 ? 5 : 10) * mag;
+  }
+  function formatValue(v) {
+    if (!isFinite(v)) return "";
+    const a = Math.abs(v);
+    if (a !== 0 && (a >= 100000 || a < 0.001))
+      return v.toExponential(2);
+    return String(Math.round(v * 1000) / 1000);
+  }
+  function draw2dFrame() {
+    if (!canvas || !data2d || !view2d) return;
+    ensureOverlay2d();
+    if (!overlay2d) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w < 10 || h < 10) return;
+    overlay2d.style.display = "block";
+    overlay2d.style.left = canvas.offsetLeft + "px";
+    overlay2d.style.top = canvas.offsetTop + "px";
+    overlay2d.style.width = w + "px";
+    overlay2d.style.height = h + "px";
+    const dpr = (typeof devicePixelRatio !== "undefined"
+                 && devicePixelRatio) || 1;
+    if (overlay2d.width !== Math.round(w * dpr)
+        || overlay2d.height !== Math.round(h * dpr)) {
+      overlay2d.width = Math.round(w * dpr);
+      overlay2d.height = Math.round(h * dpr);
+    }
+    const ctx = overlay2d.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = props.colors.graphBack || "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    const plot = { x: 64, y: 12, w: w - 84, h: h - 48 };
+    if (plot.w < 40 || plot.h < 40) return;
+    overlay2d._plot = plot;
+    const xPix = x => plot.x + (x - view2d.x0)
+      / (view2d.x1 - view2d.x0) * plot.w;
+    const yPix = y => plot.y + plot.h
+      - (y - view2d.y0) / (view2d.y1 - view2d.y0) * plot.h;
+    ctx.font = "11px Segoe UI, sans-serif";
+    // Grid + ticks.
+    const xStep = tickStep(view2d.x1 - view2d.x0, 7);
+    const yStep = tickStep(view2d.y1 - view2d.y0, 6);
+    ctx.strokeStyle = "#dddddd";
+    ctx.fillStyle = "#333333";
+    ctx.lineWidth = 1;
+    ctx.textAlign = "center";
+    for (let x = Math.ceil(view2d.x0 / xStep) * xStep;
+         x <= view2d.x1; x += xStep) {
+      const px = xPix(x);
+      ctx.beginPath();
+      ctx.moveTo(px, plot.y);
+      ctx.lineTo(px, plot.y + plot.h);
+      ctx.stroke();
+      ctx.fillText(formatValue(x), px, plot.y + plot.h + 16);
+    }
+    ctx.textAlign = "right";
+    for (let y = Math.ceil(view2d.y0 / yStep) * yStep;
+         y <= view2d.y1; y += yStep) {
+      const py = yPix(y);
+      ctx.beginPath();
+      ctx.moveTo(plot.x, py);
+      ctx.lineTo(plot.x + plot.w, py);
+      ctx.stroke();
+      ctx.fillText(formatValue(y), plot.x - 6, py + 4);
+    }
+    // Frame + axis titles.
+    ctx.strokeStyle = props.colors.graphLine || "#333333";
+    ctx.strokeRect(plot.x, plot.y, plot.w, plot.h);
+    ctx.fillStyle = "#333333";
+    ctx.textAlign = "center";
+    ctx.fillText("XAxis" + (data2d.xUnit
+                   ? "[" + data2d.xUnit + "]" : ""),
+                 plot.x + plot.w / 2, h - 6);
+    ctx.save();
+    ctx.translate(14, plot.y + plot.h / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText("YAxis" + (data2d.yUnit
+                   ? "[" + data2d.yUnit + "]" : ""), 0, 0);
+    ctx.restore();
+    // Series lines, clipped to the plot.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plot.x, plot.y, plot.w, plot.h);
+    ctx.clip();
+    data2d.series.forEach((entry, si) => {
+      ctx.strokeStyle =
+        SERIES_COLORS[si % SERIES_COLORS.length];
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < entry.values.length; i++) {
+        const x = data2d.xFirst + i * data2d.xDelta;
+        if (x < view2d.x0 - Math.abs(data2d.xDelta)
+            || x > view2d.x1 + Math.abs(data2d.xDelta))
+          continue;
+        const px = xPix(x), py = yPix(entry.values[i]);
+        if (!started) { ctx.moveTo(px, py); started = true; }
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    });
+    // Cursor line + markers.
+    if (cursor2d !== null) {
+      const x = data2d.xFirst + cursor2d * data2d.xDelta;
+      const px = xPix(x);
+      ctx.strokeStyle = "#888888";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, plot.y);
+      ctx.lineTo(px, plot.y + plot.h);
+      ctx.stroke();
+      data2d.series.forEach((entry, si) => {
+        if (cursor2d >= entry.values.length) return;
+        ctx.fillStyle =
+          SERIES_COLORS[si % SERIES_COLORS.length];
+        ctx.beginPath();
+        ctx.arc(px, yPix(entry.values[cursor2d]),
+                3.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+    ctx.restore();
+    // Legend.
+    ctx.textAlign = "left";
+    let legendY = plot.y + 14;
+    data2d.series.forEach((entry, si) => {
+      ctx.strokeStyle =
+        SERIES_COLORS[si % SERIES_COLORS.length];
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(plot.x + plot.w - 150, legendY - 4);
+      ctx.lineTo(plot.x + plot.w - 128, legendY - 4);
+      ctx.stroke();
+      ctx.fillStyle = "#222222";
+      ctx.fillText(entry.name, plot.x + plot.w - 122,
+                   legendY);
+      legendY += 16;
+    });
+    const info = document.getElementById("cursorInfo");
+    if (info) {
+      if (cursor2d !== null) {
+        const x = data2d.xFirst + cursor2d * data2d.xDelta;
+        const parts = data2d.series.map(entry =>
+          entry.name + "=" + (cursor2d < entry.values.length
+            ? formatValue(entry.values[cursor2d]) : "-"));
+        info.textContent = "Cursor X=" + formatValue(x)
+          + (data2d.xUnit ? " " + data2d.xUnit : "")
+          + ", " + parts.join(", ")
+          + (data2d.yUnit ? " [" + data2d.yUnit + "]" : "");
+      } else {
+        info.textContent = data2d.name
+          + "  (NVHLab 2D data, click: cursor, wheel: zoom,"
+          + " drag: pan, double-click: reset)";
+      }
+    }
   }
 
   // ---- Persistence ------------------------------------------
@@ -3866,6 +4229,10 @@
              applyNvhlabPayload, payloadFromXml,
              loadNvhlabPayload, inOffice,
              getExternalData: () => externalData,
+             apply2dPayload,
+             getMode2d: () => mode2d,
+             getData2d: () => data2d,
+             getView2d: () => view2d,
              getHeights: () => heights }
   };
   if (typeof window !== "undefined") window.ActiveGL3D = api;
