@@ -17,5 +17,10 @@ Hosted with GitHub Pages: https://marichmr.github.io/ActiveGL3D-office/
 Word does not support content add-ins; use the task pane manifest in Word
 and insert a snapshot image into the document.
 
-Add-in version: v14 (2026-12-24). Includes DLL v11-v16 property/scale/color-band
-updates and TopView fill mode.
+Add-in version: v17 (2026-12-27). Reads the NVHLab graph
+payload embedded in the workbook (custom XML
+urn:aviss:nvhlab:graph) and shows it as the live,
+rotatable graph object. Previous: v16 (2026-12-25). Color page Color Map combo:
+Default / Jet / Turbo / Gist Earth / Viridis / Inferno (DLL v20 parity).
+Colormap data derived from matplotlib (BSD-style license).
+Turbo colormap by Anton Mikhailov (Google), Apache License 2.0.

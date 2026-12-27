@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v14: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v17: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -76,6 +76,19 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
+// v17 reads an NVHLab graph payload from the document
+// (custom XML part urn:aviss:nvhlab:graph, written by
+// NVHLab Graph > Embed in Office) and shows that surface
+// as the live, rotatable graph object instead of the demo.
+// The payload carries title, axes and display values; the
+// Data sheet in the workbook keeps the same numbers.
+// v16 adds the Viridis / Inferno color maps (DLL v20);
+// v15 color maps (Color page combo, DLL v18): Default
+// keeps the original ramp formula; Jet / Turbo / Gist
+// Earth / Viridis / Inferno are the matplotlib colormaps
+// sampled at 100 steps (t = i / 99). Flat bands and the Smooth ramp both
+// follow the selection, in the fragment shader (100x1
+// texture, linear interpolation) and in colorFor().
 // v14 TopView Mode (General page) goes to the axis-aligned
 // top view (azimuth 0, elevation 90: X increasing right, Z
 // increasing up) at zoom 1 with no pan, so the fit layout
@@ -136,6 +149,142 @@
     "ColorSurface","LandScape","Waterfall",
     "WaterfallNoHiddenLine","VectorCeil","VectorFloor",
     "Vector3D","Bar","Complex"];
+  // Color maps (Color page combo): Default is the original
+  // ActiveGL3D ramp; the others are the matplotlib
+  // colormaps sampled at 100 steps (t = i / 99), 8-bit RGB:
+  // https://matplotlib.org/stable/users/explain/colors/colormaps.html
+  // Colormap data derived from matplotlib (BSD-style
+  // license). Turbo colormap by Anton Mikhailov (Google),
+  // Apache License 2.0.
+  const COLOR_MAP_NAMES = ["Default", "Jet", "Turbo",
+    "Gist Earth", "Viridis", "Inferno"];
+  const COLOR_MAP_JET = [
+    [0,0,128],[0,0,137],[0,0,150],[0,0,159],[0,0,173],
+    [0,0,182],[0,0,196],[0,0,209],[0,0,218],[0,0,232],
+    [0,0,241],[0,0,255],[0,0,255],[0,4,255],[0,16,255],
+    [0,24,255],[0,36,255],[0,44,255],[0,56,255],[0,68,255],
+    [0,76,255],[0,88,255],[0,96,255],[0,108,255],[0,120,255],
+    [0,128,255],[0,140,255],[0,148,255],[0,160,255],[0,168,255],
+    [0,180,255],[0,192,255],[0,200,255],[0,212,255],[0,220,254],
+    [2,232,244],[12,244,235],[19,252,228],[28,255,219],[35,255,212],
+    [44,255,202],[54,255,193],[60,255,186],[70,255,177],[77,255,170],
+    [86,255,160],[93,255,154],[102,255,144],[112,255,135],[119,255,128],
+    [128,255,119],[135,255,112],[144,255,102],[154,255,93],[160,255,86],
+    [170,255,77],[177,255,70],[186,255,60],[193,255,54],[202,255,44],
+    [212,255,35],[219,255,28],[228,255,19],[235,255,12],[244,248,2],
+    [254,237,0],[255,230,0],[255,219,0],[255,211,0],[255,200,0],
+    [255,189,0],[255,182,0],[255,171,0],[255,163,0],[255,152,0],
+    [255,145,0],[255,134,0],[255,122,0],[255,115,0],[255,104,0],
+    [255,96,0],[255,85,0],[255,74,0],[255,67,0],[255,56,0],
+    [255,48,0],[255,37,0],[255,30,0],[255,19,0],[241,8,0],
+    [232,0,0],[218,0,0],[209,0,0],[196,0,0],[182,0,0],
+    [173,0,0],[159,0,0],[150,0,0],[137,0,0],[128,0,0]
+  ];
+  const COLOR_MAP_TURBO = [
+    [48,18,59],[51,24,74],[54,33,95],[56,39,109],[59,47,128],
+    [61,53,139],[63,62,156],[65,70,172],[66,75,181],[68,84,195],
+    [69,89,203],[70,97,214],[70,105,224],[71,110,230],[71,118,238],
+    [71,123,242],[70,130,248],[70,135,251],[68,143,254],[65,150,255],
+    [62,155,254],[58,163,252],[55,168,250],[49,175,245],[44,183,240],
+    [40,188,235],[35,195,228],[32,199,223],[28,205,216],[26,210,210],
+    [24,215,202],[24,221,194],[24,224,189],[26,228,182],[29,231,178],
+    [34,235,170],[42,239,161],[47,241,155],[56,244,145],[63,246,138],
+    [74,248,128],[85,250,118],[93,252,111],[105,253,102],[113,254,95],
+    [125,255,86],[132,255,81],[143,255,73],[153,254,66],[159,253,63],
+    [167,252,58],[172,251,56],[180,248,54],[188,245,52],[193,243,52],
+    [200,239,52],[205,236,52],[212,231,53],[217,228,54],[223,223,55],
+    [229,217,56],[233,213,57],[238,207,58],[241,203,58],[245,197,58],
+    [248,190,57],[250,186,57],[252,179,54],[253,174,53],[254,167,50],
+    [254,158,47],[254,153,44],[254,144,41],[253,138,38],[251,129,34],
+    [250,123,31],[248,114,28],[245,105,24],[243,99,21],[240,91,18],
+    [237,85,16],[234,78,13],[229,71,11],[226,67,10],[221,61,8],
+    [218,57,7],[212,51,5],[208,47,5],[202,42,4],[195,37,3],
+    [190,33,2],[183,29,2],[178,26,1],[169,22,1],[161,18,1],
+    [155,15,1],[146,11,1],[139,9,2],[129,6,2],[122,4,3]
+  ];
+  const COLOR_MAP_GIST_EARTH = [
+    [0,0,0],[1,0,57],[3,0,89],[5,0,110],[7,7,116],
+    [8,11,117],[10,18,117],[12,25,118],[13,30,118],[15,37,119],
+    [17,41,119],[19,48,120],[21,55,120],[22,59,121],[24,65,121],
+    [25,69,121],[27,75,122],[29,79,122],[31,85,123],[33,90,123],
+    [34,94,124],[36,100,124],[37,103,125],[39,107,125],[41,112,126],
+    [43,115,126],[45,120,127],[46,123,127],[48,128,128],[49,129,125],
+    [50,131,121],[52,133,118],[53,134,115],[54,135,112],[55,137,109],
+    [56,138,106],[58,140,102],[59,141,99],[60,143,96],[61,144,93],
+    [63,146,90],[64,148,86],[65,149,84],[66,150,80],[67,152,77],
+    [69,153,74],[71,154,71],[78,156,71],[85,158,73],[89,159,74],
+    [96,161,76],[100,162,77],[107,164,79],[114,165,81],[118,166,82],
+    [124,167,83],[127,168,83],[132,169,84],[135,170,85],[140,171,86],
+    [145,173,87],[148,174,87],[153,175,88],[157,176,89],[162,177,90],
+    [167,178,91],[170,179,92],[175,181,92],[178,182,93],[183,183,94],
+    [184,180,95],[185,179,96],[186,176,97],[187,174,97],[188,172,98],
+    [189,170,99],[191,167,100],[192,165,101],[193,163,103],[196,164,111],
+    [198,165,116],[202,168,123],[205,170,130],[207,172,135],[211,175,143],
+    [213,177,148],[216,180,155],[218,183,160],[222,187,167],[225,191,176],
+    [227,195,182],[231,201,191],[233,205,197],[236,211,206],[240,218,215],
+    [242,222,221],[245,231,230],[247,236,236],[251,245,245],[253,251,251]
+  ];
+  const COLOR_MAP_VIRIDIS = [
+    [68,1,84],[69,4,87],[70,8,92],[70,11,94],[71,16,99],
+    [71,19,101],[72,23,105],[72,27,109],[72,29,111],[72,33,115],
+    [72,36,117],[72,40,120],[71,44,122],[71,46,124],[70,50,126],
+    [70,52,128],[69,56,130],[68,58,131],[67,62,133],[66,65,134],
+    [65,68,135],[63,71,136],[62,73,137],[61,77,138],[60,80,139],
+    [59,82,139],[57,85,140],[56,88,140],[55,91,141],[54,93,141],
+    [52,96,141],[51,99,141],[50,101,142],[49,104,142],[48,106,142],
+    [46,109,142],[45,112,142],[44,113,142],[43,116,142],[42,118,142],
+    [41,121,142],[40,124,142],[39,126,142],[38,129,142],[38,130,142],
+    [37,133,142],[36,135,142],[35,138,141],[34,141,141],[33,143,141],
+    [32,146,140],[32,147,140],[31,150,139],[31,153,138],[30,155,138],
+    [31,158,137],[31,160,136],[31,162,135],[32,164,134],[34,167,133],
+    [36,170,131],[37,172,130],[40,174,128],[42,176,127],[46,179,124],
+    [50,182,122],[53,183,121],[58,186,118],[61,188,116],[66,190,113],
+    [72,193,110],[76,194,108],[82,197,105],[86,198,103],[92,200,99],
+    [96,202,96],[103,204,92],[110,206,88],[115,208,86],[122,209,81],
+    [127,211,78],[134,213,73],[142,214,69],[147,215,65],[155,217,60],
+    [160,218,57],[168,219,52],[173,220,48],[181,222,43],[189,223,38],
+    [194,223,35],[202,225,31],[208,225,28],[216,226,25],[223,227,24],
+    [229,228,25],[236,229,27],[241,229,29],[248,230,33],[253,231,37]
+  ];
+  const COLOR_MAP_INFERNO = [
+    [0,0,4],[1,1,6],[2,2,12],[3,2,16],[5,4,23],
+    [7,5,27],[10,7,34],[13,8,41],[16,9,45],[20,11,52],
+    [22,11,57],[27,12,65],[31,12,72],[35,12,76],[40,11,83],
+    [43,11,87],[49,10,92],[52,10,95],[57,9,99],[62,9,102],
+    [66,10,104],[71,11,106],[74,12,107],[79,13,108],[84,15,109],
+    [87,16,110],[92,18,110],[95,19,110],[100,21,110],[103,22,110],
+    [108,24,110],[113,25,110],[116,26,110],[120,28,109],[124,29,109],
+    [128,31,108],[133,33,107],[136,34,106],[141,35,105],[144,37,104],
+    [149,38,103],[154,40,101],[157,41,100],[162,43,98],[165,44,96],
+    [169,46,94],[173,48,93],[177,50,90],[182,52,88],[185,53,86],
+    [189,56,83],[192,58,81],[196,60,78],[200,63,75],[203,65,73],
+    [207,68,70],[210,70,68],[213,74,65],[216,76,62],[219,80,59],
+    [223,83,55],[225,86,53],[228,90,49],[230,93,47],[233,97,43],
+    [235,102,40],[237,105,37],[239,110,33],[241,113,31],[243,118,27],
+    [245,123,23],[246,126,20],[247,132,16],[248,135,14],[249,140,10],
+    [250,144,8],[251,150,6],[251,155,6],[252,159,7],[252,165,10],
+    [252,168,13],[252,174,18],[252,180,24],[251,184,29],[251,190,35],
+    [250,194,40],[249,199,47],[249,203,53],[247,209,61],[246,215,70],
+    [245,219,76],[244,225,86],[243,229,93],[242,234,105],[241,239,117],
+    [242,242,125],[243,246,138],[245,249,146],[249,252,157],[252,255,164]
+  ];
+  const COLOR_MAP_TABLES = { Jet: COLOR_MAP_JET,
+    Turbo: COLOR_MAP_TURBO, "Gist Earth": COLOR_MAP_GIST_EARTH,
+    Viridis: COLOR_MAP_VIRIDIS, Inferno: COLOR_MAP_INFERNO };
+  function colorMapRgb(name, t) {
+    t = Math.max(0, Math.min(1, t));
+    const table = COLOR_MAP_TABLES[name];
+    if (!table) {
+      const jet = k => Math.max(0, Math.min(1,
+        1.5 - Math.abs(4 * t - k)));
+      return [jet(3), jet(2), jet(1)];
+    }
+    const x = t * 99, i = Math.floor(x);
+    if (i >= 99) return table[99].map(v => v / 255);
+    const f = x - i;
+    return [0, 1, 2].map(k =>
+      (table[i][k] + (table[i + 1][k] - table[i][k]) * f) / 255);
+  }
   // Saved settings up to add-in v9 stored variant names;
   // migrate each to the unified type plus its Color mode.
   const LEGACY_GRAPH_TYPES = {
@@ -196,7 +345,7 @@
     titleVisible:true, subtitleVisible:true,
     titleFontSize:10, subtitleFontSize:10,
     axisFontSize: 10, colorNumber: 32,
-    colorMode: "Smooth", mesh: false,
+    colorMode: "Smooth", colorMap: "Default", mesh: false,
     colorTableVisible:false, colorTableWidth:70,
     objectHeight:1.0, imageWidth:640, imageHeight:480,
     copyFileKind:"Bitmapfile", bitmapDpi:300,
@@ -234,11 +383,14 @@
   };
 
   let canvas, gl, prog, mvpLoc, texProg, texLoc, texAlphaLoc;
+  let cmapLoc = null, cmapUseLoc = null;
+  const cmapTex = {}; // name -> 100x1 WebGL texture
   // Original SetDefaultView(): XAngle -70, YAngle 10, i.e.
   // azimuth = -YAngle = -10, elevation = -XAngle = 70. At this
   // view X is below, Z on the right face, Y vertical at left.
   let azimuth = -10, elevation = 70, zoom = 1.0;
   let paused = false, functionMode = false;
+  let externalData = null; // NVHLab payload surface (v17)
   let heights = new Float32Array(NX * NZ);
   let waves = [];
   let nextWaveSpawn = 0;
@@ -432,6 +584,7 @@
     };
   }
   function computeHeights(t) {
+    if (externalData) { lastComputeT = t; return; }
     if (functionMode) {
       lastComputeT = t;
       let vmin = Infinity;
@@ -1238,12 +1391,11 @@
         Math.round(props.colorNumber) || 32));
       band = (Math.min(n - 1, Math.floor(t * n)) + 0.5) / n;
     }
-    // DLL jet palette (contour texture / vertex_color):
-    // dark blue -> blue -> cyan -> green -> yellow -> red
-    // -> dark red, not the saturated pure-color stops.
-    const jet = k => Math.max(0, Math.min(1,
-      1.5 - Math.abs(4 * band - k)));
-    let rgb = [jet(3), jet(2), jet(1)];
+    // Selected color map (Color page); Default is the DLL
+    // ramp formula, the others interpolate the 100 sampled
+    // matplotlib entries. Flat quantized band above, so
+    // bands and Smooth follow the same map.
+    let rgb = colorMapRgb(props.colorMap, band);
     // Lighting is applied per vertex in the shader
     // (info.w); do not multiply here or it applies twice.
     return rgb;
@@ -1841,6 +1993,7 @@
       col.push(vtx.rgb[0], vtx.rgb[1], vtx.rgb[2], 1);
     }
     gl.useProgram(prog);
+    bindColorMap();
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.uniformMatrix4fv(mvpLoc, false, new Float32Array([
@@ -1892,6 +2045,17 @@
     if (props.graphInfoVisible && props.graphInfo) parts.push(props.graphInfo);
     return parts.join("  ");
   }
+  // Bind the selected color map texture for the main
+  // program (unit 0). Default needs no texture: the shader
+  // keeps the original ramp formula when u_cmap_use is 0.
+  function bindColorMap() {
+    if (!gl || !cmapLoc) return;
+    const tex = cmapTex[props.colorMap];
+    gl.activeTexture(gl.TEXTURE0);
+    if (tex) gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(cmapLoc, 0);
+    gl.uniform1i(cmapUseLoc, tex ? 1 : 0);
+  }
   function draw() {
     // Never let one bad frame kill the loop: a throw here
     // used to stop requestAnimationFrame and freeze the
@@ -1921,6 +2085,7 @@
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(prog);
+    bindColorMap();
     const aspect = canvas.width / Math.max(1, canvas.height);
     gl.uniformMatrix4fv(mvpLoc, false,
                         mvpFor(azimuth, elevation, zoom, aspect));
@@ -1988,6 +2153,7 @@
       drawPlaneTextures();
     }
     gl.useProgram(prog);
+    bindColorMap();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     rebind();
@@ -2003,9 +2169,15 @@
       info.style.fontSize = (10 + (props.cursorInfoWidth || 1) * 2) + "px";
       if (cursor) {
         info.textContent = cursorInfoText() || ("Cursor X=" 
-          + (cursor.i / (NX - 1) * X_MAX).toFixed(1) + " Hz, Z="
-          + (Z_MIN + cursor.j / (NZ - 1) * (Z_MAX - Z_MIN)).toFixed(0)
-          + " RPM, Y=" + heights[cursor.j * NX + cursor.i].toFixed(3));
+          + (props.xAxis.min + cursor.i / (NX - 1)
+             * (props.xAxis.max - props.xAxis.min)).toFixed(3)
+          + " " + props.xAxis.unit + ", Z="
+          + (props.zAxis.min + cursor.j / (NZ - 1)
+             * (props.zAxis.max - props.zAxis.min)).toFixed(3)
+          + " " + props.zAxis.unit + ", Y=" + heights[cursor.j * NX + cursor.i].toFixed(3));
+      } else if (externalData) {
+        info.textContent = externalData.name
+          + "  (NVHLab data, drag: rotate, right-click: Properties)";
       } else if (functionMode) {
         info.textContent = "Function demo: " + props.coordinate
           + " / " + props.spectral + " / Acoustic " + props.acoustic
@@ -2029,6 +2201,114 @@
       if (d < bestD) { bestD = d; best = { i, j }; }
     }
     if (best) cursor = best;
+  }
+
+
+  // ---- NVHLab payload (v17) --------------------------------
+  // NVHLab embeds the graph data in the workbook custom XML
+  // part (urn:aviss:nvhlab:graph) as JSON in a CDATA payload
+  // element, and also as webextension properties. When such
+  // a payload is present the add-in object shows that data
+  // (drag rotate / zoom / pick / property sheet) instead of
+  // the wave demo. Values are display values already (dB
+  // when isDb), row-major nz rows of nx.
+  function applyNvhlabPayload(data) {
+    if (!data || typeof data !== "object") return false;
+    const nx = data.nx | 0, nz = data.nz | 0;
+    const values = data.values;
+    if (nx < 2 || nz < 1 || !Array.isArray(values)
+        || values.length < nx * nz) return false;
+    // Resample onto the renderer grid (bilinear).
+    for (let j = 0; j < NZ; j++) {
+      const gz = nz === 1 ? 0 : j / (NZ - 1) * (nz - 1);
+      const j0 = Math.floor(gz), j1 = Math.min(nz - 1, j0 + 1);
+      const fz = gz - j0;
+      for (let i = 0; i < NX; i++) {
+        const gx = i / (NX - 1) * (nx - 1);
+        const i0 = Math.floor(gx), i1 = Math.min(nx - 1, i0 + 1);
+        const fx = gx - i0;
+        const v00 = +values[j0 * nx + i0] || 0;
+        const v10 = +values[j0 * nx + i1] || 0;
+        const v01 = +values[j1 * nx + i0] || 0;
+        const v11 = +values[j1 * nx + i1] || 0;
+        heights[j * NX + i] =
+          (v00 * (1 - fx) + v10 * fx) * (1 - fz)
+          + (v01 * (1 - fx) + v11 * fx) * fz;
+      }
+    }
+    externalData = { name: String(data.name || data.title
+                                   || "NVHLab graph") };
+    functionMode = false;
+    plainSurfaceActive = false;
+    yCanon.valid = false;
+    if (data.title) props.title = String(data.title);
+    if (data.subtitle) props.subtitle = String(data.subtitle);
+    const axis = (ax, first, delta, count, unit) => {
+      if (!ax) return;
+      if (isFinite(first)) ax.min = +first;
+      if (isFinite(delta) && count > 1)
+        ax.max = +first + (+delta) * (count - 1);
+      if (unit) ax.unit = String(unit);
+      ax.scale = "Linear"; ax.manual = false;
+    };
+    axis(props.xAxis, data.xFirst, data.xDelta, nx, data.xUnit);
+    axis(props.zAxis, data.zFirst, data.zDelta, nz, data.zUnit);
+    if (props.yAxis) {
+      props.yAxis.scale = "Linear";
+      props.yAxis.manual = false;
+      props.yAxis.unit = data.isDb ? "dB"
+        : String(data.amplitudeUnit || props.yAxis.unit);
+    }
+    if (isFinite(data.dbReference) && data.dbReference > 0)
+      props.dbReference = +data.dbReference;
+    return true;
+  }
+  function payloadFromXml(xml) {
+    if (!xml || typeof xml !== "string") return null;
+    const m = xml.match(/<payload[^>]*>([\s\S]*?)<\/payload>/);
+    if (!m) return null;
+    let text = m[1].trim();
+    const cdata = text.match(/^<!\[CDATA\[([\s\S]*)\]\]>$/);
+    if (cdata) text = cdata[1];
+    try { return JSON.parse(text); } catch (err) { return null; }
+  }
+  // Read the payload from the document: custom XML part
+  // first, then the document setting NVHLab also writes
+  // into the webextension property bag. Async; the demo
+  // shows until the payload arrives, then the surface is
+  // replaced in place.
+  function loadNvhlabPayload(done) {
+    const finish = ok => { if (done) done(!!ok); };
+    try {
+      const st = officeSettings();
+      if (st) {
+        const raw = st.get("nvhlabGraph");
+        const data = typeof raw === "string"
+          ? (() => { try { return JSON.parse(raw); }
+                     catch (err) { return null; } })()
+          : raw;
+        if (data && applyNvhlabPayload(data)) {
+          finish(true); return;
+        }
+      }
+    } catch (err) { /* try custom XML next */ }
+    try {
+      const doc = window.Office && Office.context
+        && Office.context.document;
+      if (!doc || !doc.customXmlParts
+          || !doc.customXmlParts.getByNamespaceAsync) {
+        finish(false); return;
+      }
+      doc.customXmlParts.getByNamespaceAsync(
+        "urn:aviss:nvhlab:graph", result => {
+          const parts = result && result.value;
+          if (!parts || !parts.length) { finish(false); return; }
+          parts[0].getXmlAsync(r2 => {
+            const data = payloadFromXml(r2 && r2.value);
+            finish(!!(data && applyNvhlabPayload(data)));
+          });
+        });
+    } catch (err) { finish(false); }
   }
 
   // ---- Persistence ------------------------------------------
@@ -2132,7 +2412,7 @@
         };
     }
     return JSON.stringify({
-      version: 14,
+      version: 17,
       props: JSON.parse(JSON.stringify(props)),
       planeImages: planeImages,
       functionMode: functionMode,
@@ -2159,6 +2439,8 @@
     // Migrate pre-v10 graph type variants to the unified
     // types plus Color mode (DLL v13 saved-settings rule).
     migrateGraphType(props);
+    if (COLOR_MAP_NAMES.indexOf(props.colorMap) < 0)
+      props.colorMap = "Default";
     if (Array.isArray(props.graphItems))
       props.graphItems.forEach(migrateGraphType);
     const activeItem = props.graphItems
@@ -2328,11 +2610,19 @@
     if (!props.colorTableVisible) { if(bar) bar.style.display="none"; return; }
     if (!bar) {
       bar=el("div"); bar.id="ag3dColorTable";
-      bar.style.cssText="position:fixed;top:60px;right:8px;z-index:15;height:60%;border:1px solid #999;background:linear-gradient(to top,blue,cyan,green,yellow,red)";
+      bar.style.cssText="position:fixed;top:60px;right:8px;z-index:15;height:60%;border:1px solid #999";
       document.body.appendChild(bar);
     }
     bar.style.display="block";
     bar.style.width=(props.colorTableWidth||70)+"px";
+    const stops=[];
+    for (let i=0;i<=20;i++) {
+      const c=colorMapRgb(props.colorMap, i/20)
+        .map(v=>Math.round(v*255));
+      stops.push("rgb("+c.join(",")+") "+(i*5)+"%");
+    }
+    bar.style.background=
+      "linear-gradient(to top,"+stops.join(",")+")";
   }
   function applyColors() {
     document.body.style.background=props.colors.controlBack;
@@ -2425,6 +2715,7 @@
       planeTex[name] = snap.tex[name];
       planeTex[name].dirty = true;
     }
+    loadNvhlabPayload(() => { applyTitle(); });
     applyTitle(); applyColors(); applyColorTable();
     applyAntialiasing();
     sheetState.dirty = false;
@@ -3226,6 +3517,9 @@
       });
       (idx < 6 ? colLeft : colRight).appendChild(b);
     });
+    colRight.appendChild(selectRow("Color Map",
+      opts(COLOR_MAP_NAMES), props.colorMap,
+      v => { props.colorMap = v; applyColorTable(); }));
 
     for (const k in pages) panelEl.appendChild(pages[k]);
 
@@ -3313,9 +3607,17 @@
       // the continuous ramp. No contour lines are drawn.
       "#version 300 es\nprecision mediump float;\n"
       + "in vec4 vc;\nin vec4 vi;\nout vec4 o;\n"
-      // DLL jet palette, same formula as the contour
-      // texture: dark blue to dark red.
+      // Default: DLL ramp formula. Jet / Turbo / Gist
+      // Earth / Viridis / Inferno: 100x1 texture of the
+      // sampled matplotlib
+      // entries, linear between texel centers (u maps
+      // t=0..1 onto entry 0..99 exactly).
+      + "uniform sampler2D u_cmap;\n"
+      + "uniform int u_cmap_use;\n"
       + "vec3 ramp(float t){ float x=clamp(t,0.,1.);\n"
+      + " if(u_cmap_use!=0)\n"
+      + "  return texture(u_cmap,"
+      + "vec2((x*99.+0.5)/100.,0.5)).rgb;\n"
       + " return clamp(vec3(1.5-abs(4.*x-3.),"
       + "1.5-abs(4.*x-2.),1.5-abs(4.*x-1.)),0.,1.); }\n"
       + "void main(){\n"
@@ -3324,6 +3626,28 @@
       + "  o=vec4(min(ramp(t)*vi.w,vec3(1.)),vc.a); }\n"
       + " else o=vc; }");
     mvpLoc = gl.getUniformLocation(prog, "m");
+    cmapLoc = gl.getUniformLocation(prog, "u_cmap");
+    cmapUseLoc = gl.getUniformLocation(prog, "u_cmap_use");
+    for (const name in COLOR_MAP_TABLES) {
+      const data = new Uint8Array(100 * 4);
+      COLOR_MAP_TABLES[name].forEach((rgb, i) => {
+        data[i * 4] = rgb[0]; data[i * 4 + 1] = rgb[1];
+        data[i * 4 + 2] = rgb[2]; data[i * 4 + 3] = 255;
+      });
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S,
+        gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T,
+        gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER,
+        gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
+        gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 100, 1, 0,
+        gl.RGBA, gl.UNSIGNED_BYTE, data);
+      cmapTex[name] = tex;
+    }
     texProg = makeProgram(
       "#version 300 es\nlayout(location=0) in vec3 p;\n"
       + "layout(location=1) in vec2 uv;\nout vec2 vuv;\n"
@@ -3414,6 +3738,7 @@
         if (!paused) { paused = true; pauseStart = performance.now(); }
         else { paused = false; pauseAccum += performance.now() - pauseStart; }
       } else if (e.key === "f" || e.key === "F") {
+        externalData = null;
         functionMode = !functionMode;
       } else if (e.key.startsWith("Arrow")) {
         e.preventDefault();
@@ -3444,6 +3769,8 @@
              buildBuffer, computeHeights, yFraction, yAxisTitle,
              yAxisTicks, onYScaleChange, yUnitLabels,
              yCanon, GRAPH_TYPES, migrateGraphType,
+             COLOR_MAP_NAMES, COLOR_MAP_TABLES, colorMapRgb,
+             colorFor,
              encodePlaneImage,
              restorePlaneImages,
              getWaves: () => waves.map(w => Object.assign({}, w)),
@@ -3458,7 +3785,10 @@
              setFunctionMode: v => { functionMode = !!v; },
              getFunctionMode: () => functionMode,
              getYRange: () => ({ lo: yLo, hi: yHi, ticks: yTicks }),
-             loadSavedState, saveState, SETTINGS_KEY }
+             loadSavedState, saveState, SETTINGS_KEY,
+             applyNvhlabPayload, payloadFromXml,
+             getExternalData: () => externalData,
+             getHeights: () => heights }
   };
   if (typeof window !== "undefined") window.ActiveGL3D = api;
   if (typeof module !== "undefined" && module.exports)
