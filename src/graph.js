@@ -2429,7 +2429,7 @@
         if (v > yHi2) yHi2 = v;
       }
       series.push({ name: String(entry.name || "Series"),
-                    values });
+                    values, visible: true });
     }
     if (!series.length || count < 2) return false;
     const xFirst = isFinite(data.xFirst) ? +data.xFirst : 0;
@@ -2455,6 +2455,8 @@
     }
     cursor2d = null;
     mode2d = true;
+    if (!props2d) props2d = defaultProps2d();
+    load2dState();
     externalData = { name: data2d.name };
     functionMode = false;
     if (data.title) props.title = String(data.title);
@@ -2487,6 +2489,7 @@
       cursor2d = index;
     };
     overlay2d.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
       try { overlay2d.setPointerCapture(e.pointerId); }
       catch (err) {}
       drag = { x: e.clientX, y: e.clientY,
@@ -2540,6 +2543,10 @@
     });
     overlay2d.addEventListener("contextmenu", e => {
       e.preventDefault();
+      open2dSheet();
+    });
+    overlay2d.addEventListener("pointerup", e => {
+      if (e.button === 2) open2dSheet();
     });
     overlay2d.addEventListener("keydown", e => {
       if (!data2d) return;
@@ -2591,7 +2598,7 @@
     }
     const ctx = overlay2d.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = props.colors.graphBack || "#ffffff";
+    ctx.fillStyle = (props2d && props2d.backColor) || props.colors.graphBack || "#ffffff";
     ctx.fillRect(0, 0, w, h);
     const plot = { x: 64, y: 12, w: w - 84, h: h - 48 };
     if (plot.w < 40 || plot.h < 40) return;
@@ -2604,7 +2611,9 @@
     // Grid + ticks.
     const xStep = tickStep(view2d.x1 - view2d.x0, 7);
     const yStep = tickStep(view2d.y1 - view2d.y0, 6);
-    ctx.strokeStyle = "#dddddd";
+    ctx.strokeStyle = props2d && !props2d.grid
+      ? ctx.fillStyle
+      : (props2d && props2d.gridColor) || "#dddddd";
     ctx.fillStyle = "#333333";
     ctx.lineWidth = 1;
     ctx.textAlign = "center";
@@ -2628,7 +2637,7 @@
       ctx.fillText(formatValue(y), plot.x - 6, py + 4);
     }
     // Frame + axis titles.
-    ctx.strokeStyle = props.colors.graphLine || "#333333";
+    ctx.strokeStyle = (props2d && props2d.axisColor) || props.colors.graphLine || "#333333";
     ctx.strokeRect(plot.x, plot.y, plot.w, plot.h);
     ctx.fillStyle = "#333333";
     ctx.textAlign = "center";
@@ -2647,9 +2656,10 @@
     ctx.rect(plot.x, plot.y, plot.w, plot.h);
     ctx.clip();
     data2d.series.forEach((entry, si) => {
+      if (entry.visible === false) return;
       ctx.strokeStyle =
         SERIES_COLORS[si % SERIES_COLORS.length];
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = (props2d && props2d.lineWidth) || 1.5;
       ctx.beginPath();
       let started = false;
       for (let i = 0; i < entry.values.length; i++) {
@@ -2664,7 +2674,7 @@
       ctx.stroke();
     });
     // Cursor line + markers.
-    if (cursor2d !== null) {
+    if (cursor2d !== null && (!props2d || props2d.cursor)) {
       const x = data2d.xFirst + cursor2d * data2d.xDelta;
       const px = xPix(x);
       ctx.strokeStyle = "#888888";
@@ -2685,6 +2695,7 @@
     }
     ctx.restore();
     // Legend.
+    if (!props2d || props2d.legend) {
     ctx.textAlign = "left";
     let legendY = plot.y + 14;
     data2d.series.forEach((entry, si) => {
@@ -2700,6 +2711,7 @@
                    legendY);
       legendY += 16;
     });
+    }
     const info = document.getElementById("cursorInfo");
     if (info) {
       if (cursor2d !== null) {
@@ -2714,9 +2726,258 @@
       } else {
         info.textContent = data2d.name
           + "  (NVHLab 2D data, click: cursor, wheel: zoom,"
-          + " drag: pan, double-click: reset)";
+          + " drag: pan, double-click: reset, right-click: Properties)";
       }
     }
+  }
+
+  // ---- 2D property sheet (v24) ------------------------------
+  // Right-click on a 2D object (and the Properties button
+  // while a 2D payload is shown) opens the ActiveGL2D
+  // property page, mirroring the NVHLab 2D sheet tabs:
+  // Function | XAxis | YAxis | Graph2D | Cursor | General |
+  // Color. Before v24 the 2D overlay swallowed the
+  // right-click and the button opened the 3D sheet.
+  const SETTINGS_2D_KEY = "activegl2d.props.v1";
+  let props2d = null, panel2dEl = null, sheet2dState = null;
+  function defaultProps2d() {
+    return { grid: true, legend: true, cursor: true,
+             lineWidth: 1.5, backColor: "#ffffff",
+             gridColor: "#dddddd", axisColor: "#333333" };
+  }
+  function save2dState() {
+    if (!data2d || !view2d) return;
+    const payload = JSON.stringify({
+      objectId: data2d.objectId, view: view2d,
+      props: props2d, title: props.title,
+      subtitle: props.subtitle,
+      hidden: data2d.series.map(s => !s.visible) });
+    const st = officeSettings();
+    if (st) {
+      try { st.set(SETTINGS_2D_KEY, payload);
+            st.saveAsync(() => {}); } catch (err) {}
+    } else if (!inOffice()) {
+      try { localStorage.setItem(SETTINGS_2D_KEY, payload); }
+      catch (err) {}
+    }
+  }
+  function load2dState() {
+    let raw = null;
+    const st = officeSettings();
+    if (st) { try { raw = st.get(SETTINGS_2D_KEY); }
+              catch (err) {} }
+    else if (!inOffice()) {
+      try { raw = localStorage.getItem(SETTINGS_2D_KEY); }
+      catch (err) {}
+    }
+    if (!raw) return;
+    try {
+      const data = typeof raw === "string"
+        ? JSON.parse(raw) : raw;
+      if (!data || (data.objectId && data2d
+          && data.objectId !== data2d.objectId)) return;
+      if (data.props)
+        props2d = Object.assign(defaultProps2d(), data.props);
+      if (data.view && isFinite(data.view.x0)
+          && isFinite(data.view.x1)
+          && data.view.x1 > data.view.x0
+          && data.view.y1 > data.view.y0)
+        view2d = data.view;
+      if (Array.isArray(data.hidden) && data2d)
+        data2d.series.forEach((s, i) => {
+          s.visible = !data.hidden[i]; });
+      if (data.title) props.title = String(data.title);
+      if (data.subtitle)
+        props.subtitle = String(data.subtitle);
+    } catch (err) { /* keep defaults */ }
+  }
+  function openPropertySheet(page) {
+    if (mode2d && data2d) { open2dSheet(); return; }
+    if (sheetApi) sheetApi.open(page || "Function");
+  }
+  function open2dSheet() {
+    if (!data2d || !view2d) return;
+    if (!props2d) props2d = defaultProps2d();
+    if (panel2dEl) panel2dEl.remove();
+    // Snapshot for Cancel, like the 3D sheet.
+    sheet2dState = {
+      view: Object.assign({}, view2d),
+      props: Object.assign({}, props2d),
+      title: props.title, subtitle: props.subtitle,
+      hidden: data2d.series.map(s => !s.visible),
+      dirty: false, page: "Function" };
+    build2dSheet();
+    panel2dEl.style.display = "block";
+  }
+  function build2dSheet() {
+    if (!document.getElementById("ag3d-style")) {
+      // Reuse the 3D sheet styles; build it once (hidden).
+      sheetApi = buildPropertySheet();
+    }
+    panel2dEl = el("div", "ag3d-panel");
+    panel2dEl.id = "ag2dPanel";
+    panel2dEl.style.display = "none";
+    const head = el("div", "ag3d-head");
+    head.appendChild(
+      el("span", null, "ActiveGL2D Property Page"));
+    const closeBtn = el("button", null, "×");
+    closeBtn.type = "button"; closeBtn.title = "Close";
+    head.appendChild(closeBtn);
+    panel2dEl.appendChild(head);
+    const NAMES = ["Function", "XAxis", "YAxis", "Graph2D",
+                   "Cursor", "General", "Color"];
+    const tabs = el("div", "ag3d-tabs");
+    const row = el("div", "ag3d-tabrow");
+    const pages = {}, tabBtns = {};
+    for (const name of NAMES) {
+      const b = el("button", null, name);
+      b.type = "button";
+      b.addEventListener("click", () => showPage(name));
+      row.appendChild(b); tabBtns[name] = b;
+      pages[name] = el("div", "ag3d-page");
+    }
+    tabs.appendChild(row);
+    panel2dEl.appendChild(tabs);
+    function showPage(name) {
+      sheet2dState.page = name;
+      for (const k in pages) {
+        pages[k].classList.toggle("on", k === name);
+        tabBtns[k].classList.toggle("on", k === name);
+      }
+    }
+    const col = page => {
+      const c = el("div", "ag3d-col");
+      page.appendChild(c); return c;
+    };
+    const check = (label, value, onChange) => {
+      const r = el("div", "ag3d-row ag3d-check");
+      const box = el("input"); box.type = "checkbox";
+      box.checked = !!value;
+      box.addEventListener("change",
+        () => onChange(box.checked));
+      r.appendChild(box);
+      r.appendChild(el("label", null, label));
+      return r;
+    };
+    const numRow = (label, value, onChange) =>
+      inputRow(label, "number", formatValue(value),
+        { step: "any" }, inp => {
+          const v = parseFloat(inp.value);
+          if (isFinite(v)) onChange(v);
+        });
+    // Function page: series list with visibility, as in
+    // the NVHLab 2D Function page.
+    const fLeft = col(pages.Function);
+    const fRight = col(pages.Function);
+    const list = el("div", "ag3d-list");
+    data2d.series.forEach((entry, si) => {
+      const item = el("div");
+      const box = el("input"); box.type = "checkbox";
+      box.checked = entry.visible !== false;
+      box.addEventListener("change",
+        () => { entry.visible = box.checked; });
+      item.appendChild(box);
+      item.appendChild(el("span", null,
+        " " + entry.name));
+      item.style.color =
+        SERIES_COLORS[si % SERIES_COLORS.length];
+      list.appendChild(item);
+    });
+    fLeft.appendChild(list);
+    fRight.appendChild(el("div", "ag3d-note",
+      "Uncheck a series to hide it. Coordinate / spectral "
+      + "conversion stays in NVHLab; the embedded object "
+      + "shows the display values as embedded."));
+    // XAxis / YAxis pages: view range.
+    const xLeft = col(pages.XAxis); col(pages.XAxis);
+    xLeft.appendChild(numRow("Minimum", view2d.x0,
+      v => { if (v < view2d.x1) view2d.x0 = v; }));
+    xLeft.appendChild(numRow("Maximum", view2d.x1,
+      v => { if (v > view2d.x0) view2d.x1 = v; }));
+    xLeft.appendChild(el("div", "ag3d-note",
+      "Unit: " + (data2d.xUnit || "-")
+      + ". Wheel zooms X, drag pans, double-click resets."));
+    const yLeft = col(pages.YAxis); col(pages.YAxis);
+    yLeft.appendChild(numRow("Minimum", view2d.y0,
+      v => { if (v < view2d.y1) view2d.y0 = v; }));
+    yLeft.appendChild(numRow("Maximum", view2d.y1,
+      v => { if (v > view2d.y0) view2d.y1 = v; }));
+    yLeft.appendChild(el("div", "ag3d-note",
+      "Unit: " + (data2d.yUnit || "-")
+      + ". Shift+wheel zooms Y."));
+    // Graph2D page.
+    const gLeft = col(pages.Graph2D);
+    const gRight = col(pages.Graph2D);
+    gLeft.appendChild(check("Grid", props2d.grid,
+      v => { props2d.grid = v; }));
+    gLeft.appendChild(check("Legend", props2d.legend,
+      v => { props2d.legend = v; }));
+    gRight.appendChild(numRow("Line Width",
+      props2d.lineWidth, v => {
+        props2d.lineWidth =
+          Math.max(0.5, Math.min(5, v)); }));
+    // Cursor page.
+    const cLeft = col(pages.Cursor); col(pages.Cursor);
+    cLeft.appendChild(check("Show Cursor", props2d.cursor,
+      v => { props2d.cursor = v;
+             if (!v) cursor2d = null; }));
+    cLeft.appendChild(el("div", "ag3d-note",
+      "Click sets the cursor, arrow keys move it "
+      + "(Shift: 10 steps), Home resets the view."));
+    // General page.
+    const nLeft = col(pages.General); col(pages.General);
+    nLeft.appendChild(inputRow("Title", "text", props.title,
+      {}, inp => { props.title = inp.value; applyTitle(); }));
+    nLeft.appendChild(inputRow("SubTitle", "text",
+      props.subtitle, {},
+      inp => { props.subtitle = inp.value; applyTitle(); }));
+    // Color page.
+    const colLeft = col(pages.Color); col(pages.Color);
+    const colorRow = (label, key) =>
+      inputRow(label, "color", props2d[key], {},
+        inp => { props2d[key] = inp.value; });
+    colLeft.appendChild(colorRow("Graph Back", "backColor"));
+    colLeft.appendChild(colorRow("Grid", "gridColor"));
+    colLeft.appendChild(colorRow("Axis", "axisColor"));
+    for (const k in pages) panel2dEl.appendChild(pages[k]);
+    const foot = el("div", "ag3d-foot");
+    const okBtn = el("button", null, "확인");
+    const cancelBtn = el("button", null, "취소");
+    const applyBtn = el("button", null, "적용(A)");
+    for (const b of [okBtn, cancelBtn, applyBtn])
+      b.type = "button";
+    const close = () => {
+      panel2dEl.style.display = "none"; };
+    const commit = () => {
+      sheet2dState.view = Object.assign({}, view2d);
+      sheet2dState.props = Object.assign({}, props2d);
+      sheet2dState.title = props.title;
+      sheet2dState.subtitle = props.subtitle;
+      sheet2dState.hidden =
+        data2d.series.map(s => !s.visible);
+      save2dState();
+    };
+    const cancel = () => {
+      view2d = Object.assign({}, sheet2dState.view);
+      props2d = Object.assign({}, sheet2dState.props);
+      props.title = sheet2dState.title;
+      props.subtitle = sheet2dState.subtitle;
+      data2d.series.forEach((s, i) => {
+        s.visible = !sheet2dState.hidden[i]; });
+      applyTitle();
+      close();
+    };
+    okBtn.addEventListener("click",
+      () => { commit(); close(); });
+    applyBtn.addEventListener("click", commit);
+    cancelBtn.addEventListener("click", cancel);
+    closeBtn.addEventListener("click", cancel);
+    foot.appendChild(okBtn);
+    foot.appendChild(cancelBtn);
+    foot.appendChild(applyBtn);
+    panel2dEl.appendChild(foot);
+    document.body.appendChild(panel2dEl);
+    showPage(sheet2dState.page || "Function");
   }
 
   // ---- Persistence ------------------------------------------
@@ -3206,7 +3467,7 @@
       const btn = el("button", "ag3d-btn", "Properties");
       btn.type = "button"; btn.id = "ag3dPropsBtn";
       btn.addEventListener("click",
-        () => { if (sheetApi) sheetApi.open("Function"); });
+        () => openPropertySheet("Function"));
       document.body.appendChild(btn);
       document.addEventListener("keydown", e => {
         if (e.key === "Escape" && sheetApi
@@ -4094,6 +4355,7 @@
     sheetApi = buildPropertySheet(); const sheet = sheetApi;
     canvas.addEventListener("contextmenu", e => {
       e.preventDefault();
+      if (mode2d) { open2dSheet(); return; }
       let page = "Function";
       for (const panel of lastPanels) {
         if (panel.hidden || !panel.quad) continue;
@@ -4110,7 +4372,7 @@
           page = panel.name+"Axis"; break;
         }
       }
-      sheet.open(page);
+      openPropertySheet(page);
     });
 
     const resize = () => {
@@ -4122,6 +4384,7 @@
     new ResizeObserver(resize).observe(canvas); resize();
     let dragging = false, lx = 0, ly = 0;
     canvas.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
       try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       if (e.ctrlKey || props.transformMode==="Picking") {
         pick(e.offsetX, e.offsetY); dragging = "pick";
@@ -4148,7 +4411,10 @@
       }
       lx = e.clientX; ly = e.clientY;
     });
-    canvas.addEventListener("pointerup", () => dragging = false);
+    canvas.addEventListener("pointerup", e => {
+      dragging = false;
+      if (e.button === 2) openPropertySheet("Function");
+    });
     canvas.addEventListener("wheel", e => {
       e.preventDefault();
       zoom = Math.max(0.3, Math.min(4, zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
@@ -4233,6 +4499,8 @@
              getMode2d: () => mode2d,
              getData2d: () => data2d,
              getView2d: () => view2d,
+             openPropertySheet, open2dSheet,
+             getProps2d: () => props2d,
              getHeights: () => heights }
   };
   if (typeof window !== "undefined") window.ActiveGL3D = api;
