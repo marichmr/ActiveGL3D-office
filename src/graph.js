@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v17: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v18: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -2273,42 +2273,54 @@
     try { return JSON.parse(text); } catch (err) { return null; }
   }
   // Read the payload from the document: custom XML part
-  // first, then the document setting NVHLab also writes
-  // into the webextension property bag. Async; the demo
+  // first (v18; the webextension property bag only
+  // carries a small reference marker), then a full
+  // payload saved as a document setting by older
+  // workbooks. Async; the demo
   // shows until the payload arrives, then the surface is
   // replaced in place.
   function loadNvhlabPayload(done) {
     const finish = ok => { if (done) done(!!ok); };
-    try {
-      const st = officeSettings();
-      if (st) {
-        const raw = st.get("nvhlabGraph");
-        const data = typeof raw === "string"
-          ? (() => { try { return JSON.parse(raw); }
-                     catch (err) { return null; } })()
-          : raw;
-        if (data && applyNvhlabPayload(data)) {
-          finish(true); return;
+    const fromSettings = () => {
+      // Fallback: a full payload saved as a document
+      // setting (older workbooks). The v22 property bag
+      // only carries a small "customXml:..." marker,
+      // which is not JSON and is ignored here.
+      try {
+        const st = officeSettings();
+        if (st) {
+          const raw = st.get("nvhlabGraph");
+          const data = typeof raw === "string"
+            ? (() => { try { return JSON.parse(raw); }
+                       catch (err) { return null; } })()
+            : raw;
+          if (data && applyNvhlabPayload(data)) return true;
         }
-      }
-    } catch (err) { /* try custom XML next */ }
+      } catch (err) { /* no usable setting */ }
+      return false;
+    };
     try {
       const doc = window.Office && Office.context
         && Office.context.document;
       if (!doc || !doc.customXmlParts
           || !doc.customXmlParts.getByNamespaceAsync) {
-        finish(false); return;
+        finish(fromSettings()); return;
       }
       doc.customXmlParts.getByNamespaceAsync(
         "urn:aviss:nvhlab:graph", result => {
           const parts = result && result.value;
-          if (!parts || !parts.length) { finish(false); return; }
+          if (!parts || !parts.length) {
+            finish(fromSettings()); return;
+          }
           parts[0].getXmlAsync(r2 => {
             const data = payloadFromXml(r2 && r2.value);
-            finish(!!(data && applyNvhlabPayload(data)));
+            if (data && applyNvhlabPayload(data)) {
+              finish(true); return;
+            }
+            finish(fromSettings());
           });
         });
-    } catch (err) { finish(false); }
+    } catch (err) { finish(fromSettings()); }
   }
 
   // ---- Persistence ------------------------------------------
