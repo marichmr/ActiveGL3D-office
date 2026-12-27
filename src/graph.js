@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v19: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v20: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -76,7 +76,7 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
-// v19 fixes the NVHLab payload never loading on init
+// v20 keeps the NVHLab payload never loading on init
 // (loadNvhlabPayload was only called on property-sheet
 // Cancel) and stops the shared webview localStorage from
 // resurrecting the previous document's graph inside
