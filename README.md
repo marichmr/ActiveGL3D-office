@@ -17,7 +17,7 @@ Hosted with GitHub Pages: https://marichmr.github.io/ActiveGL3D-office/
 Word does not support content add-ins; use the task pane manifest in Word
 and insert a snapshot image into the document.
 
-Add-in version: v18 (2026-12-27). Reads the NVHLab graph
+Add-in version: v19 (2026-12-27). Fixes the NVHLab payload not loading on init and cross-document localStorage settings leaking into a fresh workbook. Reads the NVHLab graph
 payload embedded in the workbook (custom XML
 urn:aviss:nvhlab:graph) and shows it as the live,
 rotatable graph object. Previous: v16 (2026-12-25). Color page Color Map combo:

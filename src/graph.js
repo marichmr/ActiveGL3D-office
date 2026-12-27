@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v18: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v19: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -76,6 +76,11 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
+// v19 fixes the NVHLab payload never loading on init
+// (loadNvhlabPayload was only called on property-sheet
+// Cancel) and stops the shared webview localStorage from
+// resurrecting the previous document's graph inside
+// Office; document settings are the only store there.
 // v17 reads an NVHLab graph payload from the document
 // (custom XML part urn:aviss:nvhlab:graph, written by
 // NVHLab Graph > Embed in Office) and shows that surface
@@ -2399,6 +2404,12 @@
     }
     return count;
   }
+  function inOffice() {
+    try {
+      return !!(typeof window !== "undefined" && window.Office
+        && Office.context && Office.context.document);
+    } catch (err) { return false; }
+  }
   function officeSettings() {
     try {
       if (typeof window !== "undefined" && window.Office
@@ -2533,6 +2544,12 @@
       catch (err) { data = null; }
       if (applySavedState(data)) return "office";
     }
+    // Inside Office the document settings are the only
+    // store: the webview localStorage is shared across
+    // documents, so falling back to it resurrects the
+    // previous document's graph (title, axes, demo mode)
+    // in a fresh NVHLab workbook.
+    if (inOffice()) return null;
     try {
       if (typeof localStorage !== "undefined"
           && applySavedState(parseSaved(
@@ -2550,16 +2567,19 @@
   function saveState() {
     const payload = serializeState();
     const st = officeSettings();
-    if (!st) { saveToLocal(payload); return; }
+    if (!st) {
+      if (!inOffice()) saveToLocal(payload);
+      return;
+    }
     try {
       st.set(SETTINGS_KEY, payload);
       st.saveAsync(result => {
         const ok = !result || !window.Office
           || result.status === Office.AsyncResultStatus.Succeeded;
-        if (!ok) saveToLocal(payload);
+        if (!ok && !inOffice()) saveToLocal(payload);
       });
     } catch (err) {
-      saveToLocal(payload);
+      if (!inOffice()) saveToLocal(payload);
     }
   }
 
@@ -3763,6 +3783,23 @@
         cursor.j = Math.max(0, Math.min(NZ - 1, cursor.j));
       }
     });
+    // NVHLab workbook: replace the demo / restored surface
+    // with the embedded payload. This call was missing, so
+    // the object showed the previous saved graph instead.
+    // Retry a few times: custom XML parts can lag behind
+    // Office.onReady on first open.
+    let payloadTries = 0;
+    const tryPayload = () => {
+      loadNvhlabPayload(ok => {
+        if (ok) {
+          applyTitle(); applyColors(); applyColorTable();
+          applyAntialiasing();
+        } else if (++payloadTries < 5) {
+          setTimeout(tryPayload, 700);
+        }
+      });
+    };
+    tryPayload();
     startTime = performance.now();
     requestAnimationFrame(draw);
   }
@@ -3799,6 +3836,7 @@
              getYRange: () => ({ lo: yLo, hi: yHi, ticks: yTicks }),
              loadSavedState, saveState, SETTINGS_KEY,
              applyNvhlabPayload, payloadFromXml,
+             loadNvhlabPayload, inOffice,
              getExternalData: () => externalData,
              getHeights: () => heights }
   };
