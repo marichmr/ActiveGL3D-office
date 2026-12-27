@@ -2277,20 +2277,22 @@
     if (cdata) text = cdata[1];
     try { return JSON.parse(text); } catch (err) { return null; }
   }
-  // Read the payload from the document: custom XML part
-  // first (v18; the webextension property bag only
-  // carries a small reference marker), then a full
-  // payload saved as a document setting by older
-  // workbooks. Async; the demo
-  // shows until the payload arrives, then the surface is
-  // replaced in place.
+  // Read the payload from the document. Order (v22):
+  // 1. Document setting (webextension property bag): NVHLab
+  //    writes the full payload JSON there. This is the only
+  //    path that works in Excel for a freshly embedded
+  //    object, because the Common API custom XML reader
+  //    (Office.context.document.customXmlParts) is Word-only
+  //    and silently yields nothing in Excel -- that left
+  //    the demo surface showing (the "previous object").
+  // 2. ExcelApi 1.5 workbook.customXmlParts (Excel), for
+  //    workbooks whose property bag has no payload.
+  // 3. Word Common API customXmlParts.
+  // Async; the demo shows until the payload arrives, then
+  // the surface is replaced in place.
   function loadNvhlabPayload(done) {
     const finish = ok => { if (done) done(!!ok); };
     const fromSettings = () => {
-      // Fallback: a full payload saved as a document
-      // setting (older workbooks). The v22 property bag
-      // only carries a small "customXml:..." marker,
-      // which is not JSON and is ignored here.
       try {
         const st = officeSettings();
         if (st) {
@@ -2304,28 +2306,54 @@
       } catch (err) { /* no usable setting */ }
       return false;
     };
-    try {
-      const doc = window.Office && Office.context
-        && Office.context.document;
-      if (!doc || !doc.customXmlParts
-          || !doc.customXmlParts.getByNamespaceAsync) {
-        finish(fromSettings()); return;
-      }
-      doc.customXmlParts.getByNamespaceAsync(
-        "urn:aviss:nvhlab:graph", result => {
-          const parts = result && result.value;
-          if (!parts || !parts.length) {
-            finish(fromSettings()); return;
-          }
-          parts[0].getXmlAsync(r2 => {
-            const data = payloadFromXml(r2 && r2.value);
-            if (data && applyNvhlabPayload(data)) {
-              finish(true); return;
+    if (fromSettings()) { finish(true); return; }
+    const fromWordApi = () => {
+      try {
+        const doc = window.Office && Office.context
+          && Office.context.document;
+        if (!doc || !doc.customXmlParts
+            || !doc.customXmlParts.getByNamespaceAsync) {
+          finish(false); return;
+        }
+        doc.customXmlParts.getByNamespaceAsync(
+          "urn:aviss:nvhlab:graph", result => {
+            const parts = result && result.value;
+            if (!parts || !parts.length) {
+              finish(false); return;
             }
-            finish(fromSettings());
+            parts[0].getXmlAsync(r2 => {
+              const data = payloadFromXml(r2 && r2.value);
+              finish(!!(data && applyNvhlabPayload(data)));
+            });
           });
-        });
-    } catch (err) { finish(fromSettings()); }
+      } catch (err) { finish(false); }
+    };
+    try {
+      const req = window.Office && Office.context
+        && Office.context.requirements;
+      const excelApi = req && req.isSetSupported
+        && req.isSetSupported("ExcelApi", "1.5");
+      if (excelApi && typeof Excel !== "undefined"
+          && Excel.run) {
+        Excel.run(async ctx => {
+          const parts = ctx.workbook.customXmlParts
+            .getByNamespace("urn:aviss:nvhlab:graph");
+          parts.load("items");
+          await ctx.sync();
+          if (!parts.items || !parts.items.length)
+            return false;
+          const xml = parts.items[0].xml;
+          xml.load("value");
+          await ctx.sync();
+          const data = payloadFromXml(xml.value);
+          return !!(data && applyNvhlabPayload(data));
+        }).then(ok => { if (ok) finish(true);
+                        else fromWordApi(); })
+          .catch(() => fromWordApi());
+        return;
+      }
+    } catch (err) { /* fall through to Word API */ }
+    fromWordApi();
   }
 
   // ---- Persistence ------------------------------------------
