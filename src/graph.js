@@ -76,6 +76,14 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
+// v25: Word task pane with several NVHLab graphs in one
+// document (NVHLab v31 appends picture + payload blocks)
+// gets a < > selector at the top of the task pane to
+// switch the live graph between the embedded payloads;
+// Insert snapshot then inserts the shown graph (2D
+// overlay canvas included). PowerPoint content objects
+// (one or two per slide) read their payload from the
+// webextension property bag exactly as Excel objects do.
 // v23 adds the 2D live graph object and multi-object
 // workbooks (active reporting): NVHLab can embed several
 // 2D/3D objects in one Excel file, each object carrying
@@ -2296,6 +2304,78 @@
     if (cdata) text = cdata[1];
     try { return JSON.parse(text); } catch (err) { return null; }
   }
+  // Every NVHLab payload found in the document (Word
+  // task pane: one per embedded graph). The selector in
+  // taskpane.html (#graphSelector) switches between
+  // them; content objects have no selector element and
+  // always show their own payload.
+  let nvhlabPayloads = [];
+  let nvhlabPayloadIndex = -1;
+  function updateGraphSelector() {
+    const box = typeof document !== "undefined"
+      && document.getElementById("graphSelector");
+    if (!box) return;
+    if (nvhlabPayloads.length < 2) {
+      box.style.display = "none";
+      return;
+    }
+    box.style.display = "flex";
+    const label = document.getElementById("graphSelectorLabel");
+    const data = nvhlabPayloads[nvhlabPayloadIndex] || {};
+    if (label)
+      label.textContent = "Graph "
+        + (nvhlabPayloadIndex + 1) + " / "
+        + nvhlabPayloads.length + ": "
+        + String(data.title || data.name || "NVHLab graph");
+    if (!box.dataset.wired) {
+      box.dataset.wired = "1";
+      const prev = document.getElementById("graphPrev");
+      const next = document.getElementById("graphNext");
+      if (prev) prev.addEventListener("click", () =>
+        showNvhlabPayload(nvhlabPayloadIndex - 1));
+      if (next) next.addEventListener("click", () =>
+        showNvhlabPayload(nvhlabPayloadIndex + 1));
+    }
+  }
+  function showNvhlabPayload(index) {
+    if (!nvhlabPayloads.length) return false;
+    const n = nvhlabPayloads.length;
+    const at = ((index % n) + n) % n;
+    if (!applyNvhlabPayload(nvhlabPayloads[at]))
+      return false;
+    nvhlabPayloadIndex = at;
+    if (typeof document !== "undefined") {
+      applyTitle(); applyColors(); applyColorTable();
+      applyAntialiasing();
+    }
+    updateGraphSelector();
+    return true;
+  }
+  // Keep every distinct payload, show the wanted object
+  // (content add-in instance id) or the first one.
+  function collectNvhlabPayloads(list, wantedId) {
+    const seen = new Set();
+    nvhlabPayloads = [];
+    for (const data of list) {
+      if (!data || typeof data !== "object") continue;
+      const id = String(data.objectId || "");
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      nvhlabPayloads.push(data);
+    }
+    if (!nvhlabPayloads.length) {
+      nvhlabPayloadIndex = -1;
+      updateGraphSelector();
+      return false;
+    }
+    let at = 0;
+    if (wantedId) {
+      const hit = nvhlabPayloads.findIndex(
+        d => String(d.objectId || "") === wantedId);
+      if (hit >= 0) at = hit;
+    }
+    return showNvhlabPayload(at);
+  }
   // Read the payload from the document. Order (v22):
   // 1. Document setting (webextension property bag): NVHLab
   //    writes the full payload JSON there. This is the only
@@ -2325,7 +2405,13 @@
       } catch (err) { /* no usable setting */ }
       return false;
     };
-    if (fromSettings()) { finish(true); return; }
+    if (fromSettings()) {
+      nvhlabPayloads = [];
+      nvhlabPayloadIndex = -1;
+      updateGraphSelector();
+      finish(true);
+      return;
+    }
     // Which object is this instance? The property bag
     // carries the id beside the payload; the custom XML
     // fallback must pick the part with the same id, since
@@ -2335,8 +2421,6 @@
       const st = officeSettings();
       if (st) wantedId = String(st.get("nvhlabObjectId") || "");
     } catch (err) { /* no id: first payload wins */ }
-    const matches = data => !!data
-      && (!wantedId || String(data.objectId || "") === wantedId);
     const fromWordApi = () => {
       try {
         const doc = window.Office && Office.context
@@ -2351,17 +2435,18 @@
             if (!parts || !parts.length) {
               finish(false); return;
             }
+            const found = [];
             let index = 0;
             const next = () => {
               if (index >= parts.length) {
-                finish(false); return;
+                finish(collectNvhlabPayloads(found,
+                                             wantedId));
+                return;
               }
               parts[index++].getXmlAsync(r2 => {
                 const data = payloadFromXml(r2 && r2.value);
-                if (matches(data)
-                    && applyNvhlabPayload(data))
-                  finish(true);
-                else next();
+                if (data) found.push(data);
+                next();
               });
             };
             next();
@@ -2382,16 +2467,15 @@
           await ctx.sync();
           if (!parts.items || !parts.items.length)
             return false;
+          const found = [];
           for (const part of parts.items) {
             const xml = part.xml;
             xml.load("value");
             await ctx.sync();
             const data = payloadFromXml(xml.value);
-            if (matches(data)
-                && applyNvhlabPayload(data))
-              return true;
+            if (data) found.push(data);
           }
-          return false;
+          return collectNvhlabPayloads(found, wantedId);
         }).then(ok => { if (ok) finish(true);
                         else fromWordApi(); })
           .catch(() => fromWordApi());
@@ -4462,7 +4546,8 @@
   }
   const api = {
     init,
-    canvas: () => canvas,
+    canvas: () => (mode2d && overlay2d) ? overlay2d
+                                        : canvas,
     properties: () => props,
     // Pure-logic hooks for headless tests.
     _test: { convertValue, formatTick, formatRef, niceRange,
@@ -4494,6 +4579,10 @@
              loadSavedState, saveState, SETTINGS_KEY,
              applyNvhlabPayload, payloadFromXml,
              loadNvhlabPayload, inOffice,
+             collectNvhlabPayloads, showNvhlabPayload,
+             getNvhlabPayloads: () => nvhlabPayloads,
+             getNvhlabPayloadIndex: () =>
+               nvhlabPayloadIndex,
              getExternalData: () => externalData,
              apply2dPayload,
              getMode2d: () => mode2d,
