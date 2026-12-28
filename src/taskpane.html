@@ -29,7 +29,7 @@
 <canvas id="gl"></canvas>
 <div id="cursorInfo"></div>
 <button id="insertBtn">Insert snapshot into document</button>
-<script src="graph.js?v=25"></script>
+<script src="graph.js?v=27"></script>
 <script>
   function insertSnapshot() {
     var canvas = ActiveGL3D.canvas();
@@ -40,6 +40,8 @@
         function (r) {
           if (r.status !== Office.AsyncResultStatus.Succeeded)
             console.error(r.error.message);
+          else if (ActiveGL3D.tagInsertedSnapshot)
+            ActiveGL3D.tagInsertedSnapshot();
         });
     }
   }

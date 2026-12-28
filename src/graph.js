@@ -76,6 +76,11 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
+// v26: clicking a graph picture in Word selects the
+// matching live graph in the task pane (picture alt text
+// carries NVHLabGraph:<objectId>; untagged pictures from
+// older documents are matched by document order and then
+// tagged). Insert snapshot tags the inserted picture too.
 // v25: Word task pane with several NVHLab graphs in one
 // document (NVHLab v31 appends picture + payload blocks)
 // gets a < > selector at the top of the task pane to
@@ -2351,6 +2356,148 @@
     updateGraphSelector();
     return true;
   }
+  const PICTURE_TAG = "NVHLabGraph:";
+  function pictureTagId(text) {
+    const t = String(text || "");
+    const at = t.indexOf(PICTURE_TAG);
+    if (at < 0) return "";
+    return t.slice(at + PICTURE_TAG.length).trim()
+      .split(/\s/)[0];
+  }
+  function showNvhlabPayloadById(id) {
+    if (!id) return false;
+    const at = nvhlabPayloads.findIndex(
+      d => String(d.objectId || "") === String(id));
+    if (at < 0) return false;
+    if (at === nvhlabPayloadIndex) return true;
+    return showNvhlabPayload(at);
+  }
+  function currentObjectId() {
+    const data = nvhlabPayloads[nvhlabPayloadIndex];
+    return data ? String(data.objectId || "") : "";
+  }
+  // Word: when the user clicks a graph picture in the
+  // document, switch the task pane to that graph. The
+  // picture alt text carries the object id (NVHLab v32
+  // writes it; Insert snapshot tags its picture below).
+  // Pictures from older documents have no tag: if the
+  // document holds exactly as many pictures as payloads,
+  // match by document order and tag the picture so the
+  // next click is direct.
+  let wordWatchWired = false;
+  let wordWatchBusy = false;
+  let wordWatchQueued = false;
+  let wordPollTimer = null;
+  // One selection check. A selected inline picture is not
+  // always reported through selection.inlinePictures, so
+  // also compare every body picture range with the
+  // selection (tagged pictures included, any count).
+  function syncWordSelection() {
+    if (!nvhlabPayloads.length) return;
+    if (typeof Word === "undefined" || !Word.run) return;
+    if (wordWatchBusy) { wordWatchQueued = true; return; }
+    wordWatchBusy = true;
+    Word.run(async ctx => {
+      const sel = ctx.document.getSelection();
+      const pics = sel.inlinePictures;
+      pics.load("items/altTextDescription,"
+        + "items/altTextTitle");
+      const body = ctx.document.body.inlinePictures;
+      body.load("items/altTextDescription,"
+        + "items/altTextTitle");
+      await ctx.sync();
+      for (const pic of pics.items) {
+        const id = pictureTagId(pic.altTextDescription)
+          || pictureTagId(pic.altTextTitle);
+        if (id && showNvhlabPayloadById(id)) return;
+      }
+      if (!body.items.length) return;
+      const rels = body.items.map(pic =>
+        pic.getRange().compareLocationWith(sel));
+      await ctx.sync();
+      for (let i = 0; i < rels.length; i++) {
+        const rel = String(rels[i].value || "");
+        if (rel !== "Equal" && rel !== "Inside"
+            && rel !== "InsideStart"
+            && rel !== "InsideEnd") continue;
+        const pic = body.items[i];
+        const id = pictureTagId(pic.altTextDescription)
+          || pictureTagId(pic.altTextTitle);
+        if (id && showNvhlabPayloadById(id)) return;
+        // Untagged picture (older document): order match,
+        // only when counts agree, then tag it.
+        if (body.items.length === nvhlabPayloads.length) {
+          const data = nvhlabPayloads[i];
+          if (data && data.objectId) {
+            pic.altTextDescription =
+              PICTURE_TAG + data.objectId;
+            await ctx.sync();
+          }
+          showNvhlabPayload(i);
+        }
+        return;
+      }
+    }).catch(() => {}).then(() => {
+      wordWatchBusy = false;
+      if (wordWatchQueued) {
+        wordWatchQueued = false;
+        syncWordSelection();
+      }
+    });
+  }
+  function watchWordPictureSelection() {
+    try {
+      const doc = window.Office && Office.context
+        && Office.context.document;
+      const host = window.Office && Office.context
+        && Office.context.host;
+      const isWord = !host
+        || String(host) === "Word"
+        || (Office.HostType && host === Office.HostType.Word);
+      if (!doc || !isWord) return;
+      if (typeof document === "undefined"
+          || !document.getElementById("graphSelector"))
+        return;
+      if (!wordWatchWired && doc.addHandlerAsync) {
+        wordWatchWired = true;
+        doc.addHandlerAsync(
+          Office.EventType.DocumentSelectionChanged,
+          () => syncWordSelection(),
+          result => {
+            // Registration can fail silently; the poll
+            // below still catches picture clicks.
+            if (result && result.status
+                && Office.AsyncResultStatus
+                && result.status
+                   !== Office.AsyncResultStatus.Succeeded)
+              wordWatchWired = false;
+          });
+      }
+      // Poll as a backup: DocumentSelectionChanged does
+      // not fire for every picture click in Word.
+      if (!wordPollTimer
+          && typeof setInterval !== "undefined")
+        wordPollTimer = setInterval(
+          () => syncWordSelection(), 600);
+    } catch (err) { /* not Word: nothing to watch */ }
+  }
+  // After Insert snapshot: tag the inserted picture with
+  // the shown graph id so clicking it later re-selects
+  // this graph.
+  function tagInsertedSnapshot() {
+    const id = currentObjectId();
+    if (!id || typeof Word === "undefined" || !Word.run)
+      return;
+    Word.run(async ctx => {
+      const pics = ctx.document.getSelection()
+        .inlinePictures;
+      pics.load("items/altTextDescription");
+      await ctx.sync();
+      for (const pic of pics.items)
+        pic.altTextDescription = PICTURE_TAG + id;
+      await ctx.sync();
+    }).catch(() => {});
+  }
   // Keep every distinct payload, show the wanted object
   // (content add-in instance id) or the first one.
   function collectNvhlabPayloads(list, wantedId) {
@@ -4535,11 +4682,14 @@
         if (ok) {
           applyTitle(); applyColors(); applyColorTable();
           applyAntialiasing();
+          watchWordPictureSelection();
+          syncWordSelection();
         } else if (++payloadTries < 5) {
           setTimeout(tryPayload, 700);
         }
       });
     };
+    watchWordPictureSelection();
     tryPayload();
     startTime = performance.now();
     requestAnimationFrame(draw);
@@ -4549,6 +4699,7 @@
     canvas: () => (mode2d && overlay2d) ? overlay2d
                                         : canvas,
     properties: () => props,
+    currentObjectId, tagInsertedSnapshot,
     // Pure-logic hooks for headless tests.
     _test: { convertValue, formatTick, formatRef, niceRange,
              manualTicks, computePanels, computeLayout,
@@ -4580,6 +4731,9 @@
              applyNvhlabPayload, payloadFromXml,
              loadNvhlabPayload, inOffice,
              collectNvhlabPayloads, showNvhlabPayload,
+             showNvhlabPayloadById, pictureTagId,
+             syncWordSelection, watchWordPictureSelection,
+             currentObjectId,
              getNvhlabPayloads: () => nvhlabPayloads,
              getNvhlabPayloadIndex: () =>
                nvhlabPayloadIndex,

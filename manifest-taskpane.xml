@@ -9,7 +9,7 @@
   xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
   xsi:type="TaskPaneApp">
   <Id>7b3f2a10-4c5d-4e8a-9b1f-2d6a8c0e5f32</Id>
-  <Version>1.0.25.0</Version>
+  <Version>1.0.27.0</Version>
   <ProviderName>AVISS</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="ActiveGL3D Graph" />
@@ -25,5 +25,10 @@
   <DefaultSettings>
     <SourceLocation DefaultValue="https://marichmr.github.io/ActiveGL3D-office/src/taskpane.html" />
   </DefaultSettings>
+  <Requirements>
+    <Sets>
+      <Set Name="WordApi" MinVersion="1.3" />
+    </Sets>
+  </Requirements>
   <Permissions>ReadWriteDocument</Permissions>
 </OfficeApp>
