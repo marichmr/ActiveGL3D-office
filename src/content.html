@@ -17,16 +17,39 @@
     flex:none; }
   #gl { width:100%; flex:1 1 auto; min-height:0; min-width:0;
     display:block; outline:none; }
-  #cursorInfo { padding:2px 10px; font-size:12px;
-    min-height:16px; flex:none; }
+  /* Split layout (v37): graph column left, cursor info
+     pane right with a draggable divider, as in NVHLab.
+     graph.js also builds this layout itself, so a cached
+     older page still splits. */
+  #graphRow { display:flex; flex-direction:row;
+    flex:1 1 auto; min-height:0; min-width:0; }
+  #graphCol { display:flex; flex-direction:column;
+    flex:1 1 auto; min-width:0; min-height:0; }
+  #cursorSplit { flex:none; width:6px; display:none;
+    cursor:ew-resize; background:#d0d0d0;
+    border-left:1px solid #a0a0a0;
+    border-right:1px solid #a0a0a0; touch-action:none; }
+  #cursorInfo { flex:none; width:180px; display:none;
+    overflow:auto; padding:8px 10px; font-size:12px;
+    line-height:1.45; word-break:break-word;
+    background:#fff; box-sizing:border-box; }
+  #statusBar { padding:2px 10px; font-size:12px;
+    min-height:16px; flex:none; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; }
 </style>
 </head>
 <body>
+<div id="graphRow">
+<div id="graphCol">
 <div id="title">Autospectrum (Vibration 1)</div>
 <div id="subtitle">Working: Input: Run-up: FFT Analyzer</div>
 <canvas id="gl"></canvas>
+</div>
+<div id="cursorSplit" title="Drag to resize cursor info"></div>
 <div id="cursorInfo"></div>
-<script src="graph.js?v=36"></script>
+</div>
+<div id="statusBar"></div>
+<script src="graph.js?v=37"></script>
 <script>
   // Works both inside Office and in a plain browser for testing.
   if (window.Office) Office.onReady(function () { ActiveGL3D.init(); });

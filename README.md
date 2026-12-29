@@ -1,8 +1,22 @@
-# ActiveGL3D Office 추가 기능 (v36)
+# ActiveGL3D Office 추가 기능 (v37)
 
 Office 문서 안에 살아 있는 3D 그래프를 넣는 ActiveX 대체 방안입니다.
 1단계(문서 안 그래프 삽입·회전 확인)에 이어 축정보 표시와
 프로퍼티 페이지를 추가했고, 3단계에서 9개 페이지 전부를 원본 항목대로 채웠습니다.
+
+## v37 변경 (2026-12-29)
+
+임베드한 그래프의 커서 정보를 NVHLab처럼 그래프
+오른쪽 스플릿 창에 표시합니다(이전에는 그래프 아래
+한 줄 표시). 2D·3D 모두 Cursor 페이지의
+Cursor Info. 체크와 정보 항목(Cursor Values /
+Indices / Maximum / Minimum / Delta / Total),
+ViewAllData(시리즈별 블록, 이름은 라인 색상),
+CursorInfo Width를 따르며, 구분선을 드래그하면
+폭이 바뀌고 저장됩니다. 아래 한 줄은 상태 안내만
+남습니다. Excel·PowerPoint 개체와 Word 작업창
+모두 적용됩니다.
+매니페스트 1.0.37.0, graph.js?v=37.
 
 ## v36 변경 (2026-12-29)
 
@@ -37,7 +51,7 @@ DBReference와 Y축 Linear·Logarithmic·DB 변환이
   PowerPoint에서 작업창에 그래프가 뜨고, 스냅샷 이미지를
   문서에 삽입할 수 있습니다.
 - `src/content.html`, `src/taskpane.html` — 추가 기능 페이지.
-- `src/graph.js` — WebGL2 렌더러 (v36). 아래 참조.
+- `src/graph.js` — WebGL2 렌더러 (v37). 아래 참조.
 - `wasm/` — DLL 코어 복사본과 Emscripten 빌드 스크립트,
   코어 변환 작업 목록(`CORE-PORTING.md`).
 - `assets/` — 아이콘.

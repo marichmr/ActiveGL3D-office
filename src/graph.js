@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v29: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v37: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -76,6 +76,19 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
+// v37: cursor info is a right split pane, as in NVHLab,
+// instead of a one-line strip under the graph. The graph
+// column (title/subtitle/canvas) and the cursor pane are
+// separated by a draggable divider; the pane follows the
+// Cursor page (Cursor Info. check + information items,
+// CursorInfo Width, ViewAllData per-series blocks with
+// Cursor Values / Indices / Maximum / Minimum / Delta /
+// Total headings) for both 2D and 3D embedded graphs, in
+// Excel/PowerPoint content objects and the Word task
+// pane. Dragging the divider updates CursorInfo Width
+// and persists it; the old bottom line stays as a status
+// hint only. The layout is built by graph.js itself, so
+// a cached older HTML page still splits correctly.
 // v29: task-pane property edits reach the document.
 // Apply/OK in the Word task pane now also replaces the
 // tagged document picture in place (same frame size and
@@ -2200,34 +2213,362 @@
     gl.deleteBuffer(pb); gl.deleteBuffer(cb);
     gl.enable(gl.DEPTH_TEST);
   }
-  function cursorInfoText() {
-    if (!props.cursorInfo && !props.autoCursorView) return "";
-    if (!cursor) return props.graphInfoVisible ? props.graphInfo : "";
-    const parts=[];
-    const ci=props.cursorItems;
-    if (ci.indices) parts.push("Index X="+cursor.i+" Z="+cursor.j);
-    if (ci.values || props.viewAllData) parts.push(
-      "X="+(cursor.i/(NX-1)*X_MAX).toFixed(1)+"Hz Z="+
-      (Z_MIN+cursor.j/(NZ-1)*(Z_MAX-Z_MIN)).toFixed(0)+
-      "RPM Y="+heights[cursor.j*NX+cursor.i].toFixed(3));
-    if (ci.maximum || props.viewAllData) {
-      let mx=-Infinity; for(const h of heights) if(h>mx)mx=h;
-      parts.push("Max="+mx.toFixed(3));
+
+  // ---- Cursor info split pane (v37) ----------------------
+  // NVHLab shows cursor information in a split pane at
+  // the right of the graph window (graph left, pane
+  // right, divider drag adjusts the width, CursorInfo
+  // Width is the pane width). The embedded object used
+  // to print the same values as one line under the
+  // graph, so they were neither separated nor readable
+  // as blocks. Now the page is a row: graph column
+  // (title/subtitle/canvas), divider, cursor pane; the
+  // bottom line is only a status hint. The layout is
+  // built here, not only in the HTML, so a cached older
+  // content/taskpane page still splits.
+  let cursorPaneEl = null, cursorSplitEl = null;
+  let statusBarEl = null, splitDrag = null;
+  let splitManualWidth = -1, splitPropWidthSeen = null;
+  let splitLayoutKey = "", splitContentKey = null;
+  function escapeHtml(t) {
+    return String(t == null ? "" : t)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function clampSplitWidth(w, rowW) {
+    w = Math.max(120, Math.min(420, Math.round(w) || 180));
+    if (rowW > 0)
+      w = Math.min(w, Math.max(110, Math.floor(rowW * 0.45)));
+    return w;
+  }
+  function ensureSplitLayout() {
+    if (cursorPaneEl && cursorSplitEl && statusBarEl)
+      return true;
+    if (typeof document === "undefined" || !canvas
+        || !canvas.parentNode) return false;
+    const info = document.getElementById("cursorInfo");
+    if (!info) return false;
+    let row = document.getElementById("graphRow");
+    if (!row) {
+      row = document.createElement("div");
+      row.id = "graphRow";
+      const col = document.createElement("div");
+      col.id = "graphCol";
+      canvas.parentNode.insertBefore(row, canvas);
+      const title = document.getElementById("title");
+      const sub = document.getElementById("subtitle");
+      if (title) col.appendChild(title);
+      if (sub) col.appendChild(sub);
+      col.appendChild(canvas);
+      row.appendChild(col);
+      const split = document.createElement("div");
+      split.id = "cursorSplit";
+      row.appendChild(split);
+      row.appendChild(info);
     }
-    if (ci.minimum || props.viewAllData) {
-      let mn=Infinity; for(const h of heights) if(h<mn)mn=h;
-      parts.push("Min="+mn.toFixed(3));
+    cursorPaneEl = info;
+    cursorSplitEl = document.getElementById("cursorSplit");
+    statusBarEl = document.getElementById("statusBar");
+    if (!statusBarEl) {
+      statusBarEl = document.createElement("div");
+      statusBarEl.id = "statusBar";
+      row.parentNode.insertBefore(statusBarEl,
+                                  row.nextSibling);
     }
-    if (ci.deltaMax || ci.deltaMin) {
-      let mx=-Infinity, mn=Infinity;
-      for(const h of heights){ if(h>mx)mx=h; if(h<mn)mn=h; }
-      const cur=heights[cursor.j*NX+cursor.i];
-      if (ci.deltaMax) parts.push("DeltaMax="+(mx-cur).toFixed(3));
-      if (ci.deltaMin) parts.push("DeltaMin="+(cur-mn).toFixed(3));
+    row.style.cssText = "display:flex;flex-direction:row;"
+      + "flex:1 1 auto;min-height:0;min-width:0;";
+    const col = document.getElementById("graphCol");
+    if (col) col.style.cssText = "display:flex;"
+      + "flex-direction:column;flex:1 1 auto;"
+      + "min-width:0;min-height:0;";
+    cursorSplitEl.style.cssText = "flex:none;width:6px;"
+      + "display:none;cursor:ew-resize;background:#d0d0d0;"
+      + "border-left:1px solid #a0a0a0;"
+      + "border-right:1px solid #a0a0a0;touch-action:none;";
+    cursorSplitEl.title = "Drag to resize cursor info";
+    cursorPaneEl.style.cssText = "flex:none;width:180px;"
+      + "display:none;overflow:auto;padding:8px 10px;"
+      + "font-size:12px;line-height:1.45;"
+      + "word-break:break-word;background:#ffffff;"
+      + "box-sizing:border-box;";
+    statusBarEl.style.cssText = "padding:2px 10px;"
+      + "font-size:12px;min-height:16px;flex:none;"
+      + "white-space:nowrap;overflow:hidden;"
+      + "text-overflow:ellipsis;";
+    if (!cursorSplitEl._splitBound) {
+      cursorSplitEl._splitBound = true;
+      cursorSplitEl.addEventListener("pointerdown", e => {
+        if (e.button !== 0 || !cursorPaneEl) return;
+        e.preventDefault();
+        try {
+          cursorSplitEl.setPointerCapture(e.pointerId);
+        } catch (err) {}
+        splitDrag = { x: e.clientX,
+                      w: cursorPaneEl.clientWidth };
+      });
+      cursorSplitEl.addEventListener("pointermove", e => {
+        if (!splitDrag || !cursorPaneEl) return;
+        const rowEl = cursorPaneEl.parentNode;
+        splitManualWidth = clampSplitWidth(
+          splitDrag.w - (e.clientX - splitDrag.x),
+          rowEl ? rowEl.clientWidth : 0);
+        splitLayoutKey = "";
+        cursorPaneEl.style.width = splitManualWidth + "px";
+      });
+      const endDrag = () => {
+        if (!splitDrag) return;
+        splitDrag = null;
+        if (splitManualWidth < 0) return;
+        // Persist as CursorInfo Width, like dragging the
+        // NVHLab pane edge: 2D stores pixels, the 3D page
+        // keeps its original 1..10 width scale.
+        if (mode2d && props2d) {
+          props2d.cursorInfoWidth = Math.max(80,
+            Math.min(400, splitManualWidth));
+          splitPropWidthSeen = props2d.cursorInfoWidth;
+          save2dState();
+        } else {
+          props.cursorInfoWidth = Math.max(1, Math.min(10,
+            Math.round((splitManualWidth - 140) / 10)));
+          splitPropWidthSeen =
+            140 + props.cursorInfoWidth * 10;
+          saveState();
+        }
+      };
+      cursorSplitEl.addEventListener("pointerup", endDrag);
+      cursorSplitEl.addEventListener("pointercancel",
+                                     endDrag);
     }
-    if (ci.reverberation) parts.push("ReverberationTime n/a");
-    if (props.graphInfoVisible && props.graphInfo) parts.push(props.graphInfo);
-    return parts.join("  ");
+    return true;
+  }
+  function cursorBlocksHtml(blocks) {
+    return blocks.map((b, idx) => {
+      let h = "";
+      if (b.head)
+        h += '<div style="font-weight:700;margin-top:'
+          + (idx ? "12px" : "0") + ";"
+          + (b.color ? "color:" + escapeHtml(b.color) + ";"
+                     : "")
+          + '">' + escapeHtml(b.head) + "</div>";
+      for (const line of b.lines || [])
+        h += "<div>" + escapeHtml(line) + "</div>";
+      return h;
+    }).join("");
+  }
+  // visible: pane shown; propWidthPx: CursorInfo Width
+  // in pixels; blocks: [{head, color, lines}]; status:
+  // bottom hint line. DOM is touched only on change, so
+  // calling this every frame is cheap.
+  function updateCursorSplit(visible, propWidthPx,
+                             blocks, status) {
+    if (!ensureSplitLayout()) return;
+    if (propWidthPx !== splitPropWidthSeen) {
+      // A property-page width change wins over an
+      // earlier divider drag (NVHLab pane rule).
+      if (splitPropWidthSeen !== null && !splitDrag)
+        splitManualWidth = -1;
+      splitPropWidthSeen = propWidthPx;
+    }
+    const rowEl = cursorPaneEl.parentNode;
+    const rowW = rowEl ? rowEl.clientWidth : 0;
+    const w = clampSplitWidth(
+      splitManualWidth >= 0 ? splitManualWidth
+                            : propWidthPx, rowW);
+    const show = !!visible && rowW >= 260;
+    const key = (show ? 1 : 0) + "|" + (show ? w : 0)
+      + "|" + rowW;
+    if (key !== splitLayoutKey) {
+      splitLayoutKey = key;
+      cursorPaneEl.style.display = show ? "block" : "none";
+      cursorSplitEl.style.display = show ? "block" : "none";
+      if (show) cursorPaneEl.style.width = w + "px";
+      // The fixed Properties button sits at the top
+      // right; keep it over the graph, not the pane.
+      const propsBtn =
+        document.getElementById("ag3dPropsBtn");
+      if (propsBtn)
+        propsBtn.style.right = show ? (w + 14) + "px"
+                                    : "8px";
+    }
+    if (show) {
+      const html = cursorBlocksHtml(blocks || []);
+      if (html !== splitContentKey) {
+        splitContentKey = html;
+        cursorPaneEl.innerHTML = html;
+      }
+    }
+    if (statusBarEl && status != null
+        && statusBarEl.textContent !== status)
+      statusBarEl.textContent = status;
+  }
+  // 3D cursor blocks, following the NVHLab pane items.
+  function cursorPaneBlocks3d() {
+    const ci = props.cursorItems || {};
+    const anyItem = Object.keys(ci).some(k => ci[k])
+      || props.graphInfoVisible;
+    const visible = (props.cursorInfo
+      || (props.autoCursorView && cursor)) && anyItem;
+    const blocks = [];
+    if (visible) {
+      const xAt = i => props.xAxis.min
+        + i / Math.max(1, NX - 1)
+          * (props.xAxis.max - props.xAxis.min);
+      const zAt = j => props.zAxis.min
+        + j / Math.max(1, NZ - 1)
+          * (props.zAxis.max - props.zAxis.min);
+      const yUnit = props.yAxis.scale === "DB"
+          && props.dbReference > 0
+        ? "dB/" + formatRef(props.dbReference)
+        : (props.yAxis.unit || "");
+      const yLine = v => "Y = " + formatValue(v)
+        + (yUnit ? " " + yUnit : "");
+      const xLine = v => "X = " + formatValue(v)
+        + (props.xAxis.unit ? " " + props.xAxis.unit : "");
+      const zLine = v => "Z = " + formatValue(v)
+        + (props.zAxis.unit ? " " + props.zAxis.unit : "");
+      let mx = -Infinity, mn = Infinity;
+      let mxi = 0, mxj = 0, mni = 0, mnj = 0;
+      for (let j = 0; j < NZ; j++)
+        for (let i = 0; i < NX; i++) {
+          const v = heights[j * NX + i];
+          if (!isFinite(v)) continue;
+          if (v > mx) { mx = v; mxi = i; mxj = j; }
+          if (v < mn) { mn = v; mni = i; mnj = j; }
+        }
+      const cur = cursor
+        ? heights[cursor.j * NX + cursor.i] : NaN;
+      if (ci.values || props.viewAllData)
+        blocks.push({ head: "Cursor Values", lines: cursor
+          ? [yLine(cur), xLine(xAt(cursor.i)),
+             zLine(zAt(cursor.j))]
+          : ["Y = -", "X = -", "Z = -"] });
+      if (ci.indices)
+        blocks.push({ head: "Cursor Indices", lines: [
+          "X = index " + (cursor ? cursor.i + 1 : "-")
+            + " of " + NX,
+          "Z = index " + (cursor ? cursor.j + 1 : "-")
+            + " of " + NZ] });
+      if ((ci.maximum || props.viewAllData) && isFinite(mx))
+        blocks.push({ head: "Maximum Value",
+          lines: [yLine(mx), xLine(xAt(mxi)),
+                  zLine(zAt(mxj))] });
+      if ((ci.minimum || props.viewAllData) && isFinite(mn))
+        blocks.push({ head: "Minimum Value",
+          lines: [yLine(mn), xLine(xAt(mni)),
+                  zLine(zAt(mnj))] });
+      if (ci.deltaMax && cursor && isFinite(mx))
+        blocks.push({ head: "DeltaMaximumValue Class",
+          lines: [yLine(mx - cur),
+                  xLine(xAt(mxi) - xAt(cursor.i)),
+                  zLine(zAt(mxj) - zAt(cursor.j))] });
+      if (ci.deltaMin && cursor && isFinite(mn))
+        blocks.push({ head: "DeltaMinimumValue Class",
+          lines: [yLine(cur - mn),
+                  xLine(xAt(cursor.i) - xAt(mni)),
+                  zLine(zAt(cursor.j) - zAt(mnj))] });
+      if (ci.reverberation)
+        blocks.push({ head: "ReverberationTime",
+                      lines: ["n/a"] });
+      if (props.graphInfoVisible && props.graphInfo)
+        blocks.push({ head: "Graph Information",
+                      lines: [props.graphInfo] });
+    }
+    return { visible, blocks };
+  }
+  // 2D cursor blocks: one block set per shown series
+  // under ViewAllData (series name in its line color),
+  // otherwise the active series, as in NVHLab.
+  function cursorPaneBlocks2d(P) {
+    const items = P.cursorItems || {};
+    const anyItem = Object.keys(items).some(k => items[k])
+      || P.viewGraphInfo;
+    const visible = (P.cursorInfo
+      || (P.autoCursorInfo && cursor2d !== null))
+      && anyItem;
+    const blocks = [];
+    if (visible && data2d) {
+      let shown;
+      if (P.viewAllData) {
+        shown = data2d.series
+          .map((entry, si) => si)
+          .filter(si => data2d.series[si].visible);
+      } else {
+        let si = Math.min(Math.max(0, P.activeSeries || 0),
+                          data2d.series.length - 1);
+        if (!data2d.series[si].visible) {
+          const first = data2d.series
+            .findIndex(entry => entry.visible);
+          if (first >= 0) si = first;
+        }
+        shown = [si];
+      }
+      const yUnit = P.yUnitText || data2d.yUnit || "";
+      const xUnit = P.xUnitText || data2d.xUnit || "";
+      const yLine = v => "Y = " + formatValue(v)
+        + (yUnit ? " " + yUnit : "");
+      const xLine = v => "X = " + formatValue(v)
+        + (xUnit ? " " + xUnit : "");
+      for (const si of shown) {
+        const entry = data2d.series[si];
+        if (P.viewAllData && shown.length > 1)
+          blocks.push({ head: entry.name,
+                        color: seriesStyle2d(si).color,
+                        lines: [] });
+        let mx = -Infinity, mn = Infinity;
+        let mxi = 0, mni = 0, ss = 0, nn = 0;
+        entry.values.forEach((v, i) => {
+          if (!isFinite(v)) return;
+          if (v > mx) { mx = v; mxi = i; }
+          if (v < mn) { mn = v; mni = i; }
+          ss += v * v; nn++;
+        });
+        const cur = cursor2d !== null
+            && cursor2d < entry.values.length
+          ? entry.values[cursor2d] : NaN;
+        const cx = cursor2d !== null
+          ? xValue2d(data2d, cursor2d) : NaN;
+        if (items.values)
+          blocks.push({ head: "Cursor Values",
+            lines: cursor2d !== null && isFinite(cur)
+              ? [yLine(cur), xLine(cx)]
+              : ["Y = -", "X = -"] });
+        if (items.indices)
+          blocks.push({ head: "Cursor Indices", lines: [
+            "X = index "
+              + (cursor2d !== null ? cursor2d + 1 : "-")
+              + " of " + data2d.count,
+            "Z = index 1 of 1"] });
+        if (items.maximum && isFinite(mx))
+          blocks.push({ head: "Maximum Value",
+            lines: [yLine(mx),
+                    xLine(xValue2d(data2d, mxi))] });
+        if (items.minimum && isFinite(mn))
+          blocks.push({ head: "Minimum Value",
+            lines: [yLine(mn),
+                    xLine(xValue2d(data2d, mni))] });
+        if (items.deltaMax && isFinite(mx)
+            && isFinite(cur))
+          blocks.push({ head: "DeltaMaximumValue Class",
+            lines: [yLine(mx - cur),
+                    xLine(xValue2d(data2d, mxi) - cx)] });
+        if (items.deltaMin && isFinite(mn)
+            && isFinite(cur))
+          blocks.push({ head: "DeltaMinimumValue Class",
+            lines: [yLine(cur - mn),
+                    xLine(cx - xValue2d(data2d, mni))] });
+        if (items.reverberation)
+          blocks.push({ head: "ReverberationTime",
+                        lines: ["n/a"] });
+        if (items.total && nn)
+          blocks.push({ head: "Total",
+            lines: [yLine(Math.sqrt(ss / nn))] });
+      }
+      if (P.viewGraphInfo)
+        blocks.push({ head: "Graph Information", lines: [
+          data2d.name + " (" + data2d.kind + ", "
+          + data2d.count + " points)"] });
+    }
+    return { visible, blocks };
   }
   // Bind the selected color map texture for the main
   // program (unit 0). Default needs no texture: the shader
@@ -2353,31 +2694,25 @@
     gl.deleteBuffer(pb); gl.deleteBuffer(cb); gl.deleteBuffer(ib);
     drawAxisPanels();
     drawAxisArrow();
-    const info = document.getElementById("cursorInfo");
-    if (info) {
-      info.style.fontSize = (10 + (props.cursorInfoWidth || 1) * 2) + "px";
-      if (cursor) {
-        info.textContent = cursorInfoText() || ("Cursor X=" 
-          + (props.xAxis.min + cursor.i / (NX - 1)
-             * (props.xAxis.max - props.xAxis.min)).toFixed(3)
-          + " " + props.xAxis.unit + ", Z="
-          + (props.zAxis.min + cursor.j / (NZ - 1)
-             * (props.zAxis.max - props.zAxis.min)).toFixed(3)
-          + " " + props.zAxis.unit + ", Y=" + heights[cursor.j * NX + cursor.i].toFixed(3));
-      } else if (externalData) {
-        info.textContent = externalData.name
-          + "  (NVHLab data, drag: rotate, right-click: Properties)";
-      } else if (functionMode) {
-        info.textContent = "Function demo: " + props.coordinate
-          + " / " + props.spectral + " / Acoustic " + props.acoustic
-          + " / (jw)^" + props.jw + ", dB ref "
-          + formatRef(props.dbReference)
-          + "  (F: wave, right-click: Properties)";
-      } else {
-        info.textContent = "Wave demo  (F: Function, "
+    // Cursor values live in the right split pane; the
+    // bottom line is only the status hint.
+    const pane3d = cursorPaneBlocks3d();
+    const status3d = externalData
+      ? externalData.name
+        + "  (NVHLab data, drag: rotate, Ctrl+click: cursor,"
+        + " right-click: Properties)"
+      : functionMode
+        ? "Function demo: " + props.coordinate
+          + " / " + props.spectral + " / Acoustic "
+          + props.acoustic + " / (jw)^" + props.jw
+          + ", dB ref " + formatRef(props.dbReference)
+          + "  (F: wave, right-click: Properties)"
+        : "Wave demo  (F: Function, "
           + "right-click: Properties, Ctrl+click: cursor)";
-      }
-    }
+    updateCursorSplit(pane3d.visible,
+      140 + Math.max(1, Math.min(10,
+        props.cursorInfoWidth || 1)) * 10,
+      pane3d.blocks, status3d);
   }
   function pick(mx, my) {
     const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -3902,80 +4237,16 @@
     // scaling) cannot squash the drawing.
     ctx.setTransform(bw / fw, 0, 0, bh / fh, 0, 0);
     overlay2d._plot = draw2d(ctx, fw, fh);
-    const info = document.getElementById("cursorInfo");
-    if (info) {
-      const P = props2d || defaultProps2d();
-      info.style.display = P.cursorInfo ? "" : "none";
-      info.style.maxWidth = (P.cursorInfoWidth || 180)
-        + "px";
-      let text;
-      if (cursor2d !== null) {
-        const x = xValue2d(data2d, cursor2d);
-        const items = P.cursorItems || {};
-        const shown = P.viewAllData
-          ? data2d.series
-          : [data2d.series[Math.min(P.activeSeries || 0,
-                                     data2d.series.length - 1)]];
-        const lines = [];
-        if (items.indices)
-          lines.push("Cursor Indices: X = index "
-            + (cursor2d + 1) + " of " + data2d.count
-            + ", Z = index 1 of 1");
-        if (items.values) {
-          const parts = shown.map(entry =>
-            entry.name + "="
-            + (cursor2d < entry.values.length
-               && isFinite(entry.values[cursor2d])
-               ? formatValue(entry.values[cursor2d]) : "-"));
-          lines.push("Cursor Values: X=" + formatValue(x)
-            + (data2d.xUnit ? " " + data2d.xUnit : "")
-            + ", " + parts.join(", ")
-            + (data2d.yUnit
-               ? " [" + data2d.yUnit + "]" : ""));
-        }
-        const active = shown[0];
-        if (active && (items.maximum || items.minimum
-                       || items.deltaMax || items.deltaMin
-                       || items.total)) {
-          let mx = -Infinity, mn = Infinity, ss = 0, nn = 0;
-          for (const v of active.values) {
-            if (!isFinite(v)) continue;
-            mx = Math.max(mx, v); mn = Math.min(mn, v);
-            ss += v * v; nn++;
-          }
-          const cur = active.values[cursor2d];
-          if (items.maximum && isFinite(mx))
-            lines.push("Maximum Value: "
-              + formatValue(mx));
-          if (items.minimum && isFinite(mn))
-            lines.push("Minimum Value: "
-              + formatValue(mn));
-          if (items.deltaMax && isFinite(mx)
-              && isFinite(cur))
-            lines.push("Delta Maximum: "
-              + formatValue(mx - cur));
-          if (items.deltaMin && isFinite(mn)
-              && isFinite(cur))
-            lines.push("Delta Minimum: "
-              + formatValue(cur - mn));
-          if (items.total && nn)
-            lines.push("Total: "
-              + formatValue(Math.sqrt(ss / nn)));
-        }
-        if (P.viewGraphInfo)
-          lines.push(data2d.name + " (" + data2d.kind
-            + ", " + data2d.count + " points)");
-        text = lines.join(" | ")
-          || ("Cursor X=" + formatValue(x));
-      } else {
-        text = data2d.name
-          + "  (NVHLab 2D data, click: cursor, wheel: zoom,"
-          + " drag: pan, double-click: reset, right-click: Properties)";
-      }
-      // Assigning every frame forces layout in the pane;
-      // only touch the DOM when the text actually changes.
-      if (info.textContent !== text) info.textContent = text;
-    }
+    // Cursor values live in the right split pane; the
+    // bottom line is only the status hint.
+    const P = props2d || defaultProps2d();
+    const pane2d = cursorPaneBlocks2d(P);
+    updateCursorSplit(pane2d.visible,
+      P.cursorInfoWidth || 180, pane2d.blocks,
+      data2d.name
+        + "  (NVHLab 2D data, click: cursor, wheel: zoom,"
+        + " drag: pan, double-click: reset,"
+        + " right-click: Properties)");
   }
 
   // ---- 2D property sheet (v24) ------------------------------
@@ -6836,6 +7107,7 @@
       props.subtitle = subEl.textContent.trim();
     applyTitle(); applyColors(); applyColorTable();
     applyAntialiasing();
+    ensureSplitLayout();
     sheetApi = buildPropertySheet(); const sheet = sheetApi;
     canvas.addEventListener("contextmenu", e => {
       e.preventDefault();
@@ -7015,6 +7287,13 @@
              resetView2d, draw2d, fitText2d, tickStep,
              formatValue, pngWithDpi,
              renderSnapshotCanvas, snapshotPngBase64,
+             ensureSplitLayout, updateCursorSplit,
+             cursorPaneBlocks2d, cursorPaneBlocks3d,
+             cursorBlocksHtml, clampSplitWidth,
+             getSplitState: () => ({
+               pane: cursorPaneEl, split: cursorSplitEl,
+               status: statusBarEl,
+               manualWidth: splitManualWidth }),
              getHeights: () => heights }
   };
   if (typeof window !== "undefined") window.ActiveGL3D = api;
