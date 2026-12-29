@@ -2986,6 +2986,8 @@
     }
     return ("0000000" + h.toString(16)).slice(-8);
   }
+  let pendingSavedView2d = null;
+  let lastFingerprint2d = null;
   function apply2dPayload(data) {
     if (!data || !Array.isArray(data.series)
         || !data.series.length) return false;
@@ -2995,53 +2997,27 @@
     // symmetric -0.6..0.6 Pa axis instead of the
     // 20..100 dB axis NVHLab shows. An all-nonnegative
     // Amplitude series with a dB reference is a
-    // magnitude envelope: convert it to dB here so
-    // documents embedded before the fix also display
+    // magnitude envelope, not signed time data; the
+    // per-series realTime test below keeps it on the
+    // magnitude / dB path so old documents also display
     // correctly without re-embedding.
-    let isDb = !!data.isDb;
+    const isDb = !!data.isDb;
     const dbRef = isFinite(data.dbReference)
       ? +data.dbReference : 0;
-    if (!isDb && dbRef > 0 && dbRef !== 1) {
-      const names = data.series.map(
-        e => String((e && e.name) || "")).join(" ")
-        + " " + String(data.name || data.title || "");
-      let allNonNegative = true, anyValue = false;
-      for (const entry of data.series) {
-        if (!entry || !Array.isArray(entry.values)) continue;
-        for (const v of entry.values) {
-          const n = +v;
-          if (!isFinite(n)) continue;
-          anyValue = true;
-          if (n < 0) { allNonNegative = false; break; }
-        }
-        if (!allNonNegative) break;
-      }
-      if (anyValue && allNonNegative
-          && /Amplitude/.test(names)) {
-        for (const entry of data.series) {
-          if (!entry || !Array.isArray(entry.values))
-            continue;
-          entry.values = entry.values.map(v => {
-            const n = +v;
-            if (!isFinite(n)) return v;
-            if (n <= 0) return -200;
-            return 20 * Math.log10(n / dbRef);
-          });
-        }
-        isDb = true;
-        data = Object.assign({}, data,
-          { isDb: true, bipolar: false });
-      }
-    }
+    const numArr = a => Array.isArray(a) ? a.map(v => {
+      if (v === null || v === "") return NaN;
+      const n = +v;
+      return isFinite(n) ? n : NaN;
+    }) : null;
     const series = [];
-    let count = 0, yLo2 = Infinity, yHi2 = -Infinity;
+    let count = 0;
     for (const entry of data.series) {
       if (!entry || !Array.isArray(entry.values)
           || entry.values.length < 2) continue;
       // Keep non-finite samples as NaN (drawn as a gap);
       // mapping them to 0 invented data and Infinity used
       // to poison the auto range.
-      const values = entry.values.map(v => {
+      const baseValues = entry.values.map(v => {
         if (v === null || v === "") return NaN;
         const n = +v;
         if (!isFinite(n)) return NaN;
@@ -3050,61 +3026,124 @@
         if (isDb && n <= -199) return NaN;
         return n;
       });
-      count = Math.max(count, values.length);
-      for (const v of values) {
+      // NVHLab v71 payloads also carry the raw complex
+      // samples and header fields, so the Function page
+      // conversion (Coordinate / Spectral Unit / acoustic
+      // + jw weighting / DBReference) works in Office
+      // exactly as in NVHLab instead of being a note.
+      const real = numArr(entry.real);
+      const imag = numArr(entry.imag);
+      const hasRaw = real && real.length >= 2;
+      const dataKind = String(entry.dataKind
+        || data.dataKind || "");
+      const kind = String(entry.kind || data.kind || "");
+      const entryDbRef = isFinite(entry.dbReference)
+        ? +entry.dbReference : dbRef;
+      let anyNegative = false, anyValue = false;
+      const probe = hasRaw ? real : baseValues;
+      for (const v of probe) {
         if (!isFinite(v)) continue;
-        if (v < yLo2) yLo2 = v;
-        if (v > yHi2) yHi2 = v;
+        anyValue = true;
+        if (v < 0) { anyNegative = true; break; }
       }
-      series.push({ name: String(entry.name || "Series"),
-                    values, visible: entry.visible !== false });
+      const signed = entry.bipolar != null
+        ? !!entry.bipolar
+        : (!!data.bipolar || anyNegative);
+      // Signed time data (waveform): Function conversion
+      // disabled, Y scale applies to the signed samples.
+      // A nonnegative envelope (Amplitude, RPM) is a
+      // magnitude even though its header kind is Time.
+      const realTime = !imag
+        && (dataKind === "Time"
+            || dataKind === "CompressedTime"
+            || kind === "Time" || signed)
+        && (signed || anyNegative)
+        && !(anyValue && !anyNegative
+             && /Amplitude/.test(String(entry.name || "")));
+      count = Math.max(count, baseValues.length);
+      series.push({
+        name: String(entry.name || "Series"),
+        values: baseValues.slice(), baseValues,
+        baseIsDb: isDb && !hasRaw,
+        real: hasRaw ? real : null,
+        imag: imag && imag.length >= 2 ? imag : null,
+        power: !!entry.power, bipolar: signed, realTime,
+        dataKind, kind, dbReference: entryDbRef,
+        nbw: isFinite(entry.nbw) ? +entry.nbw : 1.5,
+        df: isFinite(entry.df) && +entry.df !== 0
+          ? Math.abs(+entry.df)
+          : (isFinite(data.xDelta) && +data.xDelta !== 0
+             ? Math.abs(+data.xDelta) : 1),
+        amplitudeUnit: String(entry.amplitudeUnit
+          || data.amplitudeUnit || ""),
+        visible: entry.visible !== false });
     }
-    if (!series.length || count < 2
-        || !isFinite(yLo2) || !isFinite(yHi2)) return false;
+    if (!series.length || count < 2) return false;
     const xFirst = isFinite(data.xFirst) ? +data.xFirst : 0;
     const xDelta = isFinite(data.xDelta) && +data.xDelta !== 0
       ? +data.xDelta : 1;
-    let firstValid = Infinity, lastValid = -Infinity;
-    for (const entry of series)
-      entry.values.forEach((v, i) => {
-        if (!isFinite(v)) return;
-        if (i < firstValid) firstValid = i;
-        if (i > lastValid) lastValid = i;
-      });
-    if (!isFinite(firstValid)) { firstValid = 0;
-                                 lastValid = count - 1; }
     const xValues = Array.isArray(data.xValues)
       ? data.xValues.map(v => +v) : null;
     const kind = String(data.kind || "");
+    const dataKind = String(data.dataKind || "");
     data2d = {
-      series, count, xFirst, xDelta, firstValid, lastValid,
+      series, count, xFirst, xDelta,
+      firstValid: 0, lastValid: count - 1,
       xValues: xValues && xValues.length >= 2
         ? xValues : null,
-      kind: kind,
-      logX: kind === "CPB",
-      bipolar: !isDb && (!!data.bipolar
-        || (kind === "Time" && yLo2 < 0)
-        || (yLo2 < 0 && yHi2 > 0)),
-      yMin: yLo2, yMax: yHi2,
-      xUnit: String(data.xUnit || ""),
-      yUnit: isDb
-        ? "dB/" + formatRef(dbRef > 0 ? dbRef : 2e-5)
-          + (data.amplitudeUnit
-             ? " [" + String(data.amplitudeUnit) + "]" : "")
-        : String(data.amplitudeUnit || ""),
+      kind: kind, dataKind: dataKind,
+      logX: kind === "CPB" || dataKind === "CPB",
+      realTime: series.length > 0 && series[0].realTime,
+      bipolar: false, yMin: 0, yMax: 1,
+      dbReference: dbRef,
+      inputRange: isFinite(data.inputRange)
+        ? +data.inputRange : 0,
+      amplitudeUnit: String(data.amplitudeUnit || ""),
+      xUnit: String(data.xUnit || ""), yUnit: "",
       name: String(data.name || data.title || "NVHLab graph"),
       objectId: String(data.objectId || "")
     };
     data2d.fingerprint = fingerprint2d(data2d);
-    view2d = autoView2d(data2d);
     cursor2d = null;
+    if (props2d && lastFingerprint2d
+        && lastFingerprint2d !== data2d.fingerprint) {
+      props2d.coordinate = "Magnitude";
+      props2d.spectral = "Root Mean Square";
+      props2d.acoustic = "None";
+      props2d.jw = "None";
+      props2d.dbReference = 0;
+      props2d.xScale = "";
+      props2d.yScale = "";
+      props2d.seriesStyle = [];
+      props2d.activeSeries = 0;
+    }
+    lastFingerprint2d = data2d.fingerprint;
     mode2d = true;
     if (!props2d) props2d = defaultProps2d();
-    load2dState();
-    externalData = { name: data2d.name };
-    functionMode = false;
+    // Payload title first, then saved edits on top (the
+    // old order overwrote a saved title edit on reopen).
     if (data.title) props.title = String(data.title);
     if (data.subtitle) props.subtitle = String(data.subtitle);
+    if (data2d.logX)
+      data2d.series.forEach((entry, si) => {
+        seriesStyle2d(si).graphType = "Bar"; });
+    pendingSavedView2d = null;
+    load2dState();
+    recompute2d();
+    view2d = autoView2d(data2d);
+    if (pendingSavedView2d) {
+      const view = resolveSavedView2d(
+        pendingSavedView2d, data2d);
+      if (view) view2d = view;
+      pendingSavedView2d = null;
+    }
+    props.titleVisible = props2d.titleVisible;
+    props.subtitleVisible = props2d.subtitleVisible;
+    props.colors.titleFont = props2d.titleFontColor;
+    props.colors.title1Font = props2d.subtitleFontColor;
+    applyTitle();
+    externalData = { name: data2d.name };
+    functionMode = false;
     props.functionName = data2d.name;
     invalidatePropertySheets();
     ensureOverlay2d();
@@ -3261,33 +3300,78 @@
   // measured from the actual labels: fixed margins and a
   // fixed 150 px legend clipped "-15000" tick labels and
   // long series names in the narrow Word task pane.
+  function formatAxis2d(v, format, precision) {
+    if (!isFinite(v)) return "";
+    const p = Math.max(1, Math.min(6, precision || 4));
+    if (format === "Scientific")
+      return v.toExponential(p - 1);
+    if (format === "Fixed") {
+      const a = Math.abs(v);
+      const dec = a >= 100 ? 0 : a >= 10 ? 1
+        : a >= 1 ? Math.min(p, 2) : p;
+      return v.toFixed(dec);
+    }
+    // Engineering: mantissa with k/M/m suffixes.
+    const a = Math.abs(v);
+    if (a !== 0 && a < 0.001)
+      return String(Math.round(v * 1e6) / 1e3) + "m";
+    if (a >= 1000 && a < 1e6)
+      return String(Math.round(v) / 1000) + "k";
+    if (a >= 1e6)
+      return String(Math.round(v / 1e5) / 10) + "M";
+    return formatValue(v);
+  }
+  function dash2d(style, width) {
+    const w = Math.max(1, width || 1);
+    switch (style) {
+    case "Dash": return [6 * w, 4 * w];
+    case "Dot": return [1.5 * w, 3 * w];
+    case "DashDot": return [7 * w, 3 * w, 1.5 * w, 3 * w];
+    case "DashDotDot":
+      return [7 * w, 3 * w, 1.5 * w, 3 * w, 1.5 * w, 3 * w];
+    default: return [];
+    }
+  }
   function draw2d(ctx, w, h) {
     if (!data2d || !view2d || !(w >= 10) || !(h >= 10))
       return null;
     if (!(view2d.x1 > view2d.x0)
         || !(view2d.y1 > view2d.y0)) return null;
-    const back = (props2d && props2d.backColor)
-      || props.colors.graphBack || "#ffffff";
+    const P = props2d || defaultProps2d();
+    const back = P.backStyle === "Solid"
+      ? P.backColor : (P.controlBack || "#ffffff");
     ctx.fillStyle = back;
     ctx.fillRect(0, 0, w, h);
     ctx.font = "11px Segoe UI, sans-serif";
+    const xScale = effXScale2d(), yScale = effYScale2d();
+    const logX = xScale !== "Linear" && view2d.x0 > 0
+      && view2d.x1 > view2d.x0;
+    const logY = yScale === "Logarithmic"
+      && view2d.y0 > 0 && view2d.y1 > view2d.y0;
     const xStep = tickStep(view2d.x1 - view2d.x0, 7);
     const yStep = tickStep(view2d.y1 - view2d.y0, 6);
     const yTicks2 = [];
-    for (let y = Math.ceil(view2d.y0 / yStep) * yStep;
-         y <= view2d.y1 + yStep * 1e-9; y += yStep)
-      yTicks2.push(y);
+    if (logY) {
+      for (let e = Math.ceil(Math.log10(view2d.y0));
+           e <= Math.floor(Math.log10(view2d.y1)); e++)
+        yTicks2.push(Math.pow(10, e));
+      if (!yTicks2.length) yTicks2.push(view2d.y0, view2d.y1);
+    } else {
+      for (let y = Math.ceil(view2d.y0 / yStep) * yStep;
+           y <= view2d.y1 + yStep * 1e-9; y += yStep)
+        yTicks2.push(y);
+    }
     let yLabelW = 0;
     for (const y of yTicks2)
-      yLabelW = Math.max(yLabelW,
-        ctx.measureText(formatValue(y)).width);
-    const left = Math.max(52, Math.min(
-      yLabelW + 30, Math.max(52, w * 0.38)));
+      yLabelW = Math.max(yLabelW, ctx.measureText(
+        formatAxis2d(y, P.yFormat, P.yPrecision)).width);
+    const left = P.yVisible
+      ? Math.max(52, Math.min(yLabelW + 30,
+                              Math.max(52, w * 0.38)))
+      : 12;
     const plot = { x: left, y: 10,
                    w: w - left - 12, h: h - 52 };
     if (plot.w < 40 || plot.h < 40) return null;
-    const logX = data2d.logX && view2d.x0 > 0
-      && view2d.x1 > view2d.x0;
     const xPix = x => logX
       ? plot.x + (Math.log(Math.max(x, view2d.x0))
           - Math.log(view2d.x0))
@@ -3295,16 +3379,21 @@
           * plot.w
       : plot.x + (x - view2d.x0)
           / (view2d.x1 - view2d.x0) * plot.w;
-    const yPix = y => plot.y + plot.h
-      - (y - view2d.y0) / (view2d.y1 - view2d.y0) * plot.h;
-    const showGrid = !props2d || props2d.grid;
-    ctx.lineWidth = 1;
-    // Grid + tick labels (labels clamped inside the canvas).
+    const yPix = y => logY
+      ? plot.y + plot.h
+        - (Math.log10(Math.max(y, view2d.y0))
+           - Math.log10(view2d.y0))
+          / (Math.log10(view2d.y1)
+             - Math.log10(view2d.y0)) * plot.h
+      : plot.y + plot.h
+        - (y - view2d.y0) / (view2d.y1 - view2d.y0) * plot.h;
+    // Grid + tick labels (labels clamped inside canvas).
     ctx.textAlign = "center";
     const xTicks = [];
     if (logX) {
-      const mant = [1, 1.25, 1.6, 2, 2.5, 3.15, 4, 5,
-                    6.3, 8];
+      const mant = xScale === "CPB"
+        ? [1, 1.25, 1.6, 2, 2.5, 3.15, 4, 5, 6.3, 8]
+        : [1, 2, 5];
       for (let e = Math.floor(Math.log10(view2d.x0));
            e <= Math.ceil(Math.log10(view2d.x1)); e++)
         for (const m of mant) {
@@ -3318,48 +3407,69 @@
            x <= view2d.x1 + xStep * 1e-9; x += xStep)
         xTicks.push(x);
     }
+    // Thin labels that would overlap (CPB mantissas).
+    const xLabels = [];
+    let lastLabelRight = -Infinity;
     for (const x of xTicks) {
+      const label = formatAxis2d(x, P.xFormat, P.xPrecision);
       const px = xPix(x);
-      if (showGrid) {
-        ctx.strokeStyle = (props2d && props2d.gridColor)
-          || "#dddddd";
-        ctx.beginPath();
-        ctx.moveTo(px, plot.y);
-        ctx.lineTo(px, plot.y + plot.h);
-        ctx.stroke();
-      }
-      const label = formatValue(x);
       const half = ctx.measureText(label).width / 2;
-      ctx.fillStyle = "#333333";
-      ctx.fillText(label,
-        Math.max(half + 1, Math.min(w - half - 1, px)),
-        plot.y + plot.h + 16);
+      if (px - half < lastLabelRight + 2
+          && x !== xTicks[xTicks.length - 1]) continue;
+      xLabels.push({ x, label, px, half });
+      lastLabelRight = px + half;
     }
+    for (const x of xTicks) {
+      if (!P.xGridVisible || P.xGridStyle === "None")
+        break;
+      const px = xPix(x);
+      ctx.strokeStyle = P.xGridColor;
+      ctx.lineWidth = P.xGridWidth || 1;
+      ctx.setLineDash(dash2d(P.xGridStyle, P.xGridWidth));
+      ctx.beginPath();
+      ctx.moveTo(px, plot.y);
+      ctx.lineTo(px, plot.y + plot.h);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    if (P.xVisible)
+      for (const t of xLabels) {
+        ctx.fillStyle = P.xFontColor;
+        ctx.fillText(t.label,
+          Math.max(t.half + 1, Math.min(w - t.half - 1, t.px)),
+          plot.y + plot.h + 16);
+      }
     ctx.textAlign = "right";
     for (const y of yTicks2) {
       const py = yPix(y);
-      if (showGrid) {
-        ctx.strokeStyle = (props2d && props2d.gridColor)
-          || "#dddddd";
+      if (P.yGridVisible && P.yGridStyle !== "None") {
+        ctx.strokeStyle = P.yGridColor;
+        ctx.lineWidth = P.yGridWidth || 1;
+        ctx.setLineDash(dash2d(P.yGridStyle, P.yGridWidth));
         ctx.beginPath();
         ctx.moveTo(plot.x, py);
         ctx.lineTo(plot.x + plot.w, py);
         ctx.stroke();
+        ctx.setLineDash([]);
       }
-      ctx.fillStyle = "#333333";
-      ctx.fillText(formatValue(y), plot.x - 6, py + 4);
+      if (P.yVisible) {
+        ctx.fillStyle = P.yFontColor;
+        ctx.fillText(
+          formatAxis2d(y, P.yFormat, P.yPrecision),
+          plot.x - 6, py + 4);
+      }
     }
     // Zero lines, so a bipolar waveform reads against 0.
-    ctx.strokeStyle = (props2d && props2d.axisColor)
-      || props.colors.graphLine || "#333333";
-    if (view2d.y0 < 0 && view2d.y1 > 0) {
+    ctx.strokeStyle = P.axisColor;
+    ctx.lineWidth = 1;
+    if (!logY && view2d.y0 < 0 && view2d.y1 > 0) {
       ctx.save(); ctx.globalAlpha = 0.55;
       ctx.beginPath();
       ctx.moveTo(plot.x, yPix(0));
       ctx.lineTo(plot.x + plot.w, yPix(0));
       ctx.stroke(); ctx.restore();
     }
-    if (view2d.x0 < 0 && view2d.x1 > 0) {
+    if (!logX && view2d.x0 < 0 && view2d.x1 > 0) {
       ctx.save(); ctx.globalAlpha = 0.55;
       ctx.beginPath();
       ctx.moveTo(xPix(0), plot.y);
@@ -3367,105 +3477,309 @@
       ctx.stroke(); ctx.restore();
     }
     // Frame + axis titles.
-    ctx.strokeStyle = (props2d && props2d.axisColor)
-      || props.colors.graphLine || "#333333";
+    ctx.strokeStyle = P.axisColor;
     ctx.strokeRect(plot.x, plot.y, plot.w, plot.h);
-    ctx.fillStyle = "#333333";
+    const xUnit = P.xUnitText || data2d.xUnit;
+    const yUnit = P.yUnitText || data2d.yUnit;
     ctx.textAlign = "center";
-    ctx.fillText(fitText2d(ctx,
-      "XAxis" + (data2d.xUnit ? "[" + data2d.xUnit + "]" : ""),
-      Math.max(10, w - 8)),
-      plot.x + plot.w / 2, h - 6);
-    ctx.save();
-    ctx.translate(12, plot.y + plot.h / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillText(fitText2d(ctx,
-      "YAxis" + (data2d.yUnit ? "[" + data2d.yUnit + "]" : ""),
-      Math.max(10, plot.h)), 0, 0);
-    ctx.restore();
-    // Series lines, clipped to the plot. Non-finite
-    // samples break the line instead of drawing to 0.
+    if (P.xVisible) {
+      ctx.fillStyle = P.xFontColor;
+      ctx.fillText(fitText2d(ctx,
+        "XAxis" + (P.xUnitVisible && xUnit
+                   ? "[" + xUnit + "]" : ""),
+        Math.max(10, w - 8)),
+        plot.x + plot.w / 2, h - 6);
+    }
+    if (P.yVisible) {
+      ctx.save();
+      ctx.translate(12, plot.y + plot.h / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = P.yFontColor;
+      ctx.fillText(fitText2d(ctx,
+        "YAxis" + (P.yUnitVisible && yUnit
+                   ? "[" + yUnit + "]" : ""),
+        Math.max(10, plot.h)), 0, 0);
+      ctx.restore();
+    }
+    // Series, clipped to the plot. Non-finite samples
+    // break the line instead of drawing to 0. Per-series
+    // color / line style / graph type / fill follow the
+    // Function and Graph2D pages (Sync Graph / Sync
+    // FillStyle make later series follow the first).
     ctx.save();
     ctx.beginPath();
     ctx.rect(plot.x, plot.y, plot.w, plot.h);
     ctx.clip();
     ctx.lineJoin = "round";
+    const baseY = yPix(logY ? view2d.y0
+      : Math.max(view2d.y0, Math.min(0, view2d.y1)));
     data2d.series.forEach((entry, si) => {
       if (entry.visible === false) return;
-      ctx.strokeStyle =
-        SERIES_COLORS[si % SERIES_COLORS.length];
-      ctx.lineWidth = (props2d && props2d.lineWidth) || 1.5;
-      if (data2d.logX) {
-        // CPB bars spanning their band edges.
-        ctx.fillStyle =
-          SERIES_COLORS[si % SERIES_COLORS.length];
-        const base = yPix(Math.max(view2d.y0,
-                                   Math.min(0, view2d.y1)));
-        for (let i = 0; i < entry.values.length; i++) {
-          const v = entry.values[i];
-          const x = xValue2d(data2d, i);
-          if (!isFinite(v) || !(x > 0)) continue;
-          const ratio = i + 1 < entry.values.length
-            ? xValue2d(data2d, i + 1) / x
-            : i > 0 ? x / xValue2d(data2d, i - 1) : 1;
-          const half = Math.pow(ratio, 0.5 * 0.92);
-          const px0 = xPix(x / half), px1 = xPix(x * half);
-          const py = yPix(v);
-          ctx.globalAlpha = 0.75;
-          ctx.fillRect(px0, Math.min(py, base),
-                       Math.max(1, px1 - px0),
-                       Math.abs(base - py));
-          ctx.globalAlpha = 1;
-          ctx.strokeRect(px0, Math.min(py, base),
-                         Math.max(1, px1 - px0),
-                         Math.abs(base - py));
-        }
-        return;
-      }
-      ctx.beginPath();
-      let started = false;
+      const st = seriesStyle2d(si);
+      const st0 = seriesStyle2d(0);
+      const gtype = P.syncGraph && si > 0
+        ? st0.graphType : st.graphType;
+      const fstyle = P.syncFill && si > 0
+        ? st0.fillStyle : st.fillStyle;
+      const pts = [];
       for (let i = 0; i < entry.values.length; i++) {
         const v = entry.values[i];
         const x = xValue2d(data2d, i);
-        if (!isFinite(v)
-            || x < view2d.x0 - Math.abs(data2d.xDelta)
-            || x > view2d.x1 + Math.abs(data2d.xDelta)) {
-          started = false;
-          continue;
-        }
-        const px = xPix(x), py = yPix(v);
-        if (!started) { ctx.moveTo(px, py); started = true; }
-        else ctx.lineTo(px, py);
+        if (!isFinite(v)) { pts.push(null); continue; }
+        pts.push({ i, x, v, px: xPix(x), py: yPix(v),
+                   neg: !!(entry.negative
+                           && entry.negative[i]) });
       }
-      ctx.stroke();
+      const fillPath = () => {
+        ctx.beginPath();
+        let started = false, lastPx = 0;
+        for (const pt of pts) {
+          if (!pt) {
+            if (started) {
+              ctx.lineTo(lastPx, baseY);
+              ctx.closePath(); ctx.fill();
+              started = false;
+            }
+            continue;
+          }
+          if (!started) {
+            ctx.moveTo(pt.px, baseY);
+            ctx.lineTo(pt.px, pt.py);
+            started = true;
+          } else ctx.lineTo(pt.px, pt.py);
+          lastPx = pt.px;
+        }
+        if (started) {
+          ctx.lineTo(lastPx, baseY);
+          ctx.closePath(); ctx.fill();
+        }
+      };
+      if (fstyle !== "None" && gtype !== "Bar"
+          && gtype !== "Nyquist") {
+        if (fstyle === "Single Color Solid") {
+          ctx.fillStyle = st.fillColor;
+          ctx.globalAlpha = 0.45;
+        } else {
+          const grad = ctx.createLinearGradient(
+            0, plot.y + plot.h, 0, plot.y);
+          const bands = fstyle === "Multi Color Flat Solid"
+            ? Math.max(2, Math.min(32, P.colorTableNumber))
+            : 32;
+          for (let b = 0; b <= bands; b++) {
+            const t = b / bands;
+            grad.addColorStop(t,
+              "hsl(" + Math.round(240 - 240 * t)
+              + ",90%,50%)");
+          }
+          ctx.fillStyle = grad;
+          ctx.globalAlpha = 0.55;
+        }
+        fillPath();
+        ctx.globalAlpha = 1;
+      }
+      if (gtype === "Bar") {
+        ctx.fillStyle = st.fillColor;
+        ctx.strokeStyle = st.color;
+        ctx.lineWidth = st.lineWidth;
+        for (const pt of pts) {
+          if (!pt || !(pt.x > 0) && logX) continue;
+          let px0, px1;
+          if (logX && pt.x > 0) {
+            const ratio = pt.i + 1 < entry.values.length
+              ? xValue2d(data2d, pt.i + 1) / pt.x
+              : pt.i > 0
+                ? pt.x / xValue2d(data2d, pt.i - 1) : 1;
+            const half = Math.pow(ratio, 0.5 * 0.7);
+            px0 = xPix(pt.x / half); px1 = xPix(pt.x * half);
+          } else {
+            const stepPx = entry.values.length > 1
+              ? Math.abs(xPix(xValue2d(data2d, 1))
+                         - xPix(xValue2d(data2d, 0)))
+              : 8;
+            const bw = Math.max(1, stepPx * 0.7);
+            px0 = pt.px - bw / 2; px1 = pt.px + bw / 2;
+          }
+          ctx.globalAlpha = 0.75;
+          ctx.fillRect(px0, Math.min(pt.py, baseY),
+                       Math.max(1, px1 - px0),
+                       Math.abs(baseY - pt.py));
+          ctx.globalAlpha = 1;
+          if (st.lineStyle !== "None")
+            ctx.strokeRect(px0, Math.min(pt.py, baseY),
+                           Math.max(1, px1 - px0),
+                           Math.abs(baseY - pt.py));
+        }
+        return;
+      }
+      if (gtype === "Nyquist" && entry.real && entry.imag) {
+        // Parametric real/imag plot, own extents.
+        let mn = Infinity, mx = -Infinity;
+        for (let i = 0; i < entry.real.length; i++) {
+          mn = Math.min(mn, entry.real[i], entry.imag[i]);
+          mx = Math.max(mx, entry.real[i], entry.imag[i]);
+        }
+        if (isFinite(mn) && mx > mn) {
+          const map = v => plot.x
+            + (v - mn) / (mx - mn) * plot.w;
+          const mapY = v => plot.y + plot.h
+            - (v - mn) / (mx - mn) * plot.h;
+          ctx.strokeStyle = st.color;
+          ctx.lineWidth = st.lineWidth;
+          ctx.setLineDash(dash2d(st.lineStyle, st.lineWidth));
+          ctx.beginPath();
+          let started = false;
+          for (let i = 0; i < entry.real.length; i++) {
+            if (!isFinite(entry.real[i])
+                || !isFinite(entry.imag[i])) {
+              started = false; continue;
+            }
+            const px = map(entry.real[i]);
+            const py = mapY(entry.imag[i]);
+            if (!started) { ctx.moveTo(px, py); started = true; }
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        return;
+      }
+      if (st.lineStyle === "None") return;
+      // Line / Curve / CurveStep / Overlay. On a
+      // Logarithmic/DB axis the negative stretch of a
+      // bipolar waveform draws yellow, as in NVHLab.
+      const drawRun = (run, neg) => {
+        if (run.length < 2) {
+          if (run.length === 1) {
+            ctx.fillStyle = neg ? "#e6c200" : st.color;
+            ctx.beginPath();
+            ctx.arc(run[0].px, run[0].py, 1.6, 0,
+                    Math.PI * 2);
+            ctx.fill();
+          }
+          return;
+        }
+        ctx.strokeStyle = neg && yScale !== "Linear"
+          ? "#e6c200" : st.color;
+        ctx.lineWidth = st.lineWidth;
+        ctx.setLineDash(dash2d(st.lineStyle, st.lineWidth));
+        ctx.beginPath();
+        ctx.moveTo(run[0].px, run[0].py);
+        if (gtype === "CurveStep") {
+          for (let k = 1; k < run.length; k++) {
+            ctx.lineTo(run[k].px, run[k - 1].py);
+            ctx.lineTo(run[k].px, run[k].py);
+          }
+        } else if (gtype === "Curve") {
+          for (let k = 1; k < run.length - 1; k++) {
+            const mx = (run[k].px + run[k + 1].px) / 2;
+            const my = (run[k].py + run[k + 1].py) / 2;
+            ctx.quadraticCurveTo(run[k].px, run[k].py,
+                                 mx, my);
+          }
+          ctx.lineTo(run[run.length - 1].px,
+                     run[run.length - 1].py);
+        } else {
+          for (let k = 1; k < run.length; k++)
+            ctx.lineTo(run[k].px, run[k].py);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      let run = [], runNeg = null;
+      const flush = () => {
+        if (run.length) drawRun(run, runNeg);
+        run = []; runNeg = null;
+      };
+      for (const pt of pts) {
+        if (!pt || pt.px < plot.x - plot.w
+            || pt.px > plot.x + plot.w * 2) { flush(); continue; }
+        if (runNeg === null) runNeg = pt.neg;
+        if (pt.neg !== runNeg) {
+          // Keep the boundary point in both runs.
+          const last = run[run.length - 1];
+          flush();
+          if (last) run.push(last);
+          runNeg = pt.neg;
+        }
+        run.push(pt);
+      }
+      flush();
     });
-    // Cursor line + markers (visible series only).
-    if (cursor2d !== null && (!props2d || props2d.cursor)) {
+    // Cursor lines + markers (visible series only).
+    if (cursor2d !== null && P.cursor) {
       const x = xValue2d(data2d, cursor2d);
       const px = xPix(x);
-      ctx.strokeStyle = "#888888";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(px, plot.y);
-      ctx.lineTo(px, plot.y + plot.h);
-      ctx.stroke();
+      if (P.cursorXVisible && P.cursorXStyle !== "None") {
+        ctx.strokeStyle = P.xCursorColor;
+        ctx.lineWidth = 1;
+        ctx.setLineDash(dash2d(P.cursorXStyle, 1));
+        ctx.beginPath();
+        ctx.moveTo(px, plot.y);
+        ctx.lineTo(px, plot.y + plot.h);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const active = Math.min(P.activeSeries,
+                              data2d.series.length - 1);
       data2d.series.forEach((entry, si) => {
         if (entry.visible === false
             || cursor2d >= entry.values.length
             || !isFinite(entry.values[cursor2d])) return;
-        ctx.fillStyle =
-          SERIES_COLORS[si % SERIES_COLORS.length];
+        const py = yPix(entry.values[cursor2d]);
+        if (si === active && P.cursorYVisible
+            && P.cursorYStyle !== "None") {
+          ctx.strokeStyle = P.yCursorColor;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(dash2d(P.cursorYStyle, 1));
+          ctx.beginPath();
+          ctx.moveTo(plot.x, py);
+          ctx.lineTo(plot.x + plot.w, py);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.fillStyle = seriesStyle2d(si).color;
         ctx.beginPath();
-        ctx.arc(px, yPix(entry.values[cursor2d]),
-                3.5, 0, Math.PI * 2);
+        ctx.arc(px, py, 3.5, 0, Math.PI * 2);
         ctx.fill();
       });
+      // Harmonic cursor: lines at multiples of cursor X.
+      if (P.cursorMode === "Harmonic" && x > 0) {
+        ctx.strokeStyle = P.xCursorColor;
+        ctx.globalAlpha = 0.45;
+        for (let m = 2; m <= 10; m++) {
+          const hx = xPix(x * m);
+          if (hx > plot.x + plot.w) break;
+          ctx.beginPath();
+          ctx.moveTo(hx, plot.y);
+          ctx.lineTo(hx, plot.y + plot.h);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
     }
     ctx.restore();
+    // Color table strip (General page), right inside plot.
+    if (P.colorTableVisible) {
+      const tw = Math.max(8, Math.min(
+        P.colorTableWidth || 100, plot.w * 0.25));
+      const tx = plot.x + plot.w - tw - 4;
+      const bands = Math.max(2,
+        Math.min(256, P.colorTableNumber || 100));
+      for (let b = 0; b < bands; b++) {
+        const t = b / (bands - 1);
+        ctx.fillStyle = "hsl(" + Math.round(240 - 240 * t)
+          + ",90%,50%)";
+        const y0 = plot.y + plot.h
+          - (b + 1) / bands * plot.h;
+        ctx.fillRect(tx, y0, tw, plot.h / bands + 1);
+      }
+      ctx.strokeStyle = P.axisColor;
+      ctx.strokeRect(tx, plot.y, tw, plot.h);
+    }
     // Legend: measured, clamped inside the plot, names
     // ellipsized to fit, on a translucent backing so the
     // waveform does not strike through the text.
-    if (!props2d || props2d.legend) {
+    if (P.legend) {
       const entries = [];
       data2d.series.forEach((entry, si) => {
         if (entry.visible !== false)
@@ -3490,23 +3804,24 @@
           plot.w - 8, nameW + 46));
         const rows = shown.length + (extra > 0 ? 1 : 0);
         const boxH = rows * rowH + 8;
-        const boxX = plot.x + plot.w - boxW - 4;
+        const boxX = plot.x + plot.w - boxW - 4
+          - (P.colorTableVisible
+             ? Math.min(P.colorTableWidth || 100,
+                        plot.w * 0.25) + 8 : 0);
         const boxY = plot.y + 4;
         ctx.save();
         ctx.globalAlpha = 0.85;
         ctx.fillStyle = back;
         ctx.fillRect(boxX, boxY, boxW, boxH);
         ctx.globalAlpha = 0.35;
-        ctx.strokeStyle = (props2d && props2d.axisColor)
-          || "#333333";
+        ctx.strokeStyle = P.axisColor;
         ctx.lineWidth = 1;
         ctx.strokeRect(boxX, boxY, boxW, boxH);
         ctx.restore();
         ctx.textAlign = "left";
         shown.forEach((e, k) => {
           const ly = boxY + 16 + k * rowH;
-          ctx.strokeStyle =
-            SERIES_COLORS[e.si % SERIES_COLORS.length];
+          ctx.strokeStyle = seriesStyle2d(e.si).color;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(boxX + 8, ly - 4);
@@ -3589,17 +3904,69 @@
     overlay2d._plot = draw2d(ctx, fw, fh);
     const info = document.getElementById("cursorInfo");
     if (info) {
+      const P = props2d || defaultProps2d();
+      info.style.display = P.cursorInfo ? "" : "none";
+      info.style.maxWidth = (P.cursorInfoWidth || 180)
+        + "px";
       let text;
       if (cursor2d !== null) {
         const x = xValue2d(data2d, cursor2d);
-        const parts = data2d.series.map(entry =>
-          entry.name + "=" + (cursor2d < entry.values.length
-            && isFinite(entry.values[cursor2d])
-            ? formatValue(entry.values[cursor2d]) : "-"));
-        text = "Cursor X=" + formatValue(x)
-          + (data2d.xUnit ? " " + data2d.xUnit : "")
-          + ", " + parts.join(", ")
-          + (data2d.yUnit ? " [" + data2d.yUnit + "]" : "");
+        const items = P.cursorItems || {};
+        const shown = P.viewAllData
+          ? data2d.series
+          : [data2d.series[Math.min(P.activeSeries || 0,
+                                     data2d.series.length - 1)]];
+        const lines = [];
+        if (items.indices)
+          lines.push("Cursor Indices: X = index "
+            + (cursor2d + 1) + " of " + data2d.count
+            + ", Z = index 1 of 1");
+        if (items.values) {
+          const parts = shown.map(entry =>
+            entry.name + "="
+            + (cursor2d < entry.values.length
+               && isFinite(entry.values[cursor2d])
+               ? formatValue(entry.values[cursor2d]) : "-"));
+          lines.push("Cursor Values: X=" + formatValue(x)
+            + (data2d.xUnit ? " " + data2d.xUnit : "")
+            + ", " + parts.join(", ")
+            + (data2d.yUnit
+               ? " [" + data2d.yUnit + "]" : ""));
+        }
+        const active = shown[0];
+        if (active && (items.maximum || items.minimum
+                       || items.deltaMax || items.deltaMin
+                       || items.total)) {
+          let mx = -Infinity, mn = Infinity, ss = 0, nn = 0;
+          for (const v of active.values) {
+            if (!isFinite(v)) continue;
+            mx = Math.max(mx, v); mn = Math.min(mn, v);
+            ss += v * v; nn++;
+          }
+          const cur = active.values[cursor2d];
+          if (items.maximum && isFinite(mx))
+            lines.push("Maximum Value: "
+              + formatValue(mx));
+          if (items.minimum && isFinite(mn))
+            lines.push("Minimum Value: "
+              + formatValue(mn));
+          if (items.deltaMax && isFinite(mx)
+              && isFinite(cur))
+            lines.push("Delta Maximum: "
+              + formatValue(mx - cur));
+          if (items.deltaMin && isFinite(mn)
+              && isFinite(cur))
+            lines.push("Delta Minimum: "
+              + formatValue(cur - mn));
+          if (items.total && nn)
+            lines.push("Total: "
+              + formatValue(Math.sqrt(ss / nn)));
+        }
+        if (P.viewGraphInfo)
+          lines.push(data2d.name + " (" + data2d.kind
+            + ", " + data2d.count + " points)");
+        text = lines.join(" | ")
+          || ("Cursor X=" + formatValue(x));
       } else {
         text = data2d.name
           + "  (NVHLab 2D data, click: cursor, wheel: zoom,"
@@ -3631,23 +3998,375 @@
               : SETTINGS_2D_KEY;
   }
   let props2d = null, panel2dEl = null, sheet2dState = null;
+  // Full ActiveGL2D property set (v36), mirroring the
+  // NVHLab DLL sheet pages field for field: Function
+  // (Coordinate / Spectral Unit / Acoustic + jw Weighting
+  // / Graph Type / marked-graph color + line style /
+  // CompareMode), XAxis, YAxis (DBReference, Linear /
+  // Logarithmic / DB radios, AutoScale buttons), Graph2D,
+  // Cursor, General and Color. The pre-v36 sheet only had
+  // a series check list and a note saying conversion stays
+  // in NVHLab, so it never matched the NVHLab sheet.
+  // Legacy keys (grid/legend/cursor/lineWidth/backColor/
+  // gridColor/axisColor) are kept as mirrors so saved
+  // state from older versions still loads.
+  const COORD2D = ["Magnitude", "Phase", "Real Part",
+                   "Imaginary Part", "Nyquist"];
+  const SPECTRAL2D = ["Power", "Root Mean Square",
+    "Power Spectral Density", "Root Spectral Density",
+    "Energy Spectral Density"];
+  const ACOUSTIC2D = ["None", "A", "B", "C", "D", "L"];
+  const JW2D = ["1/(jw)^2", "1/(jw)", "None", "jw", "(jw)^2"];
+  const GTYPE2D = ["Line", "Bar", "Curve", "CurveStep",
+                   "Overlay", "Nyquist"];
+  const LSTYLE2D = ["None", "Solid", "Dash", "Dot",
+                    "DashDot", "DashDotDot"];
+  const FSTYLE2D = ["None", "Single Color Solid",
+    "Multi Color Flat Solid", "Multi Color Smooth Solid"];
+  function defaultSeriesStyle2d(si) {
+    return { color: SERIES_COLORS[si % SERIES_COLORS.length],
+             fillColor: SERIES_COLORS[si % SERIES_COLORS.length],
+             lineStyle: "Solid", graphType: "Line",
+             fillStyle: "None", lineWidth: 1.5 };
+  }
   function defaultProps2d() {
     return { grid: true, legend: true, cursor: true,
              lineWidth: 1.5, backColor: "#ffffff",
-             gridColor: "#dddddd", axisColor: "#333333" };
+             gridColor: "#dddddd", axisColor: "#333333",
+             coordinate: "Magnitude",
+             spectral: "Root Mean Square", acoustic: "None",
+             jw: "None", dbReference: 0, compareMode: false,
+             activeSeries: 0, seriesStyle: [],
+             xScale: "", xFormat: "Engineering",
+             xPrecision: 4, xSelection: "Nominal Values",
+             xUnitVisible: true, xUnitText: "",
+             xVisible: true,
+             yScale: "", yFormat: "Engineering",
+             yPrecision: 4, syncYScale: true,
+             syncWeighting: false, yUnitVisible: true,
+             yUnitText: "", yVisible: true,
+             backStyle: "Transparent", syncGraph: false,
+             syncFill: false,
+             xGridVisible: true, xGridStyle: "Solid",
+             xGridWidth: 1, yGridVisible: true,
+             yGridStyle: "Solid", yGridWidth: 1,
+             cursorXVisible: true, cursorXStyle: "Solid",
+             cursorYVisible: true, cursorYStyle: "Solid",
+             cursorMode: "Main", cursorActiveMode: "Main",
+             cursorInfo: true, viewAllData: false,
+             cursorItems: { indices: true, values: true,
+               deltaMax: false, deltaMin: false,
+               maximum: true, minimum: true,
+               reverberation: false, total: false },
+             viewGraphInfo: false, cursorInfoWidth: 180,
+             autoCursorInfo: false,
+             titleVisible: true, subtitleVisible: true,
+             colorTableVisible: false, colorTableWidth: 100,
+             colorTableNumber: 100,
+             controlBack: "#ffffff",
+             xCursorColor: "#ff0000", yCursorColor: "#ff0000",
+             xGridColor: "#dddddd", yGridColor: "#dddddd",
+             xFontColor: "#333333", yFontColor: "#333333",
+             titleFontColor: "#000000",
+             subtitleFontColor: "#000000" };
   }
   function sanitizeProps2d(p) {
-    const out = Object.assign(defaultProps2d(),
+    const dflt = defaultProps2d();
+    const dfltItems = Object.assign({}, dflt.cursorItems);
+    const out = Object.assign(dflt,
       p && typeof p === "object" ? p : {});
-    out.grid = !!out.grid;
-    out.legend = !!out.legend;
-    out.cursor = !!out.cursor;
+    const pick = (v, list, d) =>
+      list.indexOf(v) >= 0 ? v : d;
+    const bool = k => { out[k] = !!out[k]; };
+    ["grid", "legend", "cursor", "compareMode",
+     "xUnitVisible", "xVisible", "syncYScale",
+     "syncWeighting", "yUnitVisible", "yVisible",
+     "syncGraph", "syncFill", "xGridVisible",
+     "yGridVisible", "cursorXVisible", "cursorYVisible",
+     "cursorInfo", "viewAllData", "viewGraphInfo",
+     "autoCursorInfo", "titleVisible", "subtitleVisible",
+     "colorTableVisible"].forEach(bool);
     out.lineWidth = isFinite(out.lineWidth)
       ? Math.max(0.5, Math.min(5, +out.lineWidth)) : 1.5;
-    for (const k of ["backColor", "gridColor", "axisColor"])
+    out.coordinate = pick(out.coordinate, COORD2D,
+                          "Magnitude");
+    out.spectral = pick(out.spectral, SPECTRAL2D,
+                        "Root Mean Square");
+    out.acoustic = pick(out.acoustic, ACOUSTIC2D, "None");
+    out.jw = pick(out.jw, JW2D, "None");
+    out.dbReference = isFinite(out.dbReference)
+      && +out.dbReference > 0 ? +out.dbReference : 0;
+    out.activeSeries = isFinite(out.activeSeries)
+      ? Math.max(0, Math.floor(+out.activeSeries)) : 0;
+    out.xScale = pick(out.xScale,
+      ["", "Linear", "Logarithmic", "CPB"], "");
+    out.yScale = pick(out.yScale,
+      ["", "Linear", "Logarithmic", "DB"], "");
+    for (const k of ["xFormat", "yFormat"])
+      out[k] = pick(out[k],
+        ["Engineering", "Fixed", "Scientific"],
+        "Engineering");
+    for (const k of ["xPrecision", "yPrecision"])
+      out[k] = isFinite(out[k])
+        ? Math.max(1, Math.min(6, Math.floor(+out[k]))) : 4;
+    out.xSelection = pick(out.xSelection,
+      ["Nominal Values", "Actual Values"],
+      "Nominal Values");
+    out.backStyle = pick(out.backStyle,
+      ["Transparent", "Solid"], "Transparent");
+    for (const k of ["xGridStyle", "yGridStyle",
+                     "cursorXStyle", "cursorYStyle"])
+      out[k] = pick(out[k], LSTYLE2D, "Solid");
+    for (const k of ["xGridWidth", "yGridWidth"])
+      out[k] = isFinite(out[k])
+        ? Math.max(1, Math.min(5, Math.floor(+out[k]))) : 1;
+    for (const k of ["cursorMode", "cursorActiveMode"])
+      out[k] = pick(out[k], ["Main", "Delta", "Harmonic"],
+                    "Main");
+    out.cursorInfoWidth = isFinite(out.cursorInfoWidth)
+      ? Math.max(80, Math.min(400,
+          Math.floor(+out.cursorInfoWidth))) : 180;
+    out.colorTableWidth = isFinite(out.colorTableWidth)
+      ? Math.max(20, Math.min(300,
+          Math.floor(+out.colorTableWidth))) : 100;
+    out.colorTableNumber = isFinite(out.colorTableNumber)
+      ? Math.max(2, Math.min(256,
+          Math.floor(+out.colorTableNumber))) : 100;
+    for (const k of ["xUnitText", "yUnitText"])
+      out[k] = String(out[k] || "").slice(0, 32);
+    for (const k of ["backColor", "gridColor", "axisColor",
+                     "controlBack", "xCursorColor",
+                     "yCursorColor", "xGridColor",
+                     "yGridColor", "xFontColor",
+                     "yFontColor", "titleFontColor",
+                     "subtitleFontColor"])
       if (!/^#[0-9a-fA-F]{6}$/.test(String(out[k] || "")))
         out[k] = defaultProps2d()[k];
+    // Legacy mirrors stay in step with the full fields.
+    out.grid = out.xGridVisible || out.yGridVisible;
+    out.cursor = out.cursorXVisible || out.cursorYVisible;
+    out.gridColor = out.xGridColor;
+    const items = Object.assign({},
+      dfltItems,
+      out.cursorItems && typeof out.cursorItems === "object"
+        ? out.cursorItems : {});
+    for (const k in items) items[k] = !!items[k];
+    out.cursorItems = items;
+    const styles = [];
+    if (Array.isArray(out.seriesStyle))
+      out.seriesStyle.slice(0, 64).forEach((st, si) => {
+        const base = defaultSeriesStyle2d(si);
+        const baseColor = base.color;
+        const baseFill = base.fillColor;
+        const one = Object.assign(base,
+          st && typeof st === "object" ? st : {});
+        if (!/^#[0-9a-fA-F]{6}$/.test(String(one.color || "")))
+          one.color = baseColor;
+        if (!/^#[0-9a-fA-F]{6}$/.test(
+              String(one.fillColor || "")))
+          one.fillColor = baseFill;
+        one.lineStyle = pick(one.lineStyle, LSTYLE2D,
+                             "Solid");
+        one.graphType = pick(one.graphType, GTYPE2D, "Line");
+        one.fillStyle = pick(one.fillStyle, FSTYLE2D,
+                             "None");
+        one.lineWidth = isFinite(one.lineWidth)
+          ? Math.max(0.5, Math.min(5, +one.lineWidth)) : 1.5;
+        styles.push(one);
+      });
+    out.seriesStyle = styles;
     return out;
+  }
+  function seriesStyle2d(si) {
+    if (!props2d) props2d = defaultProps2d();
+    if (!Array.isArray(props2d.seriesStyle))
+      props2d.seriesStyle = [];
+    while (props2d.seriesStyle.length <= si)
+      props2d.seriesStyle.push(
+        defaultSeriesStyle2d(props2d.seriesStyle.length));
+    return props2d.seriesStyle[si];
+  }
+  // Effective axis scales: "" means follow the payload
+  // (CPB -> CPB log X; signed time -> Linear Y; a dB
+  // reference spectrum -> DB Y), as NVHLab opens them.
+  function effXScale2d() {
+    if (props2d && props2d.xScale) return props2d.xScale;
+    return data2d && data2d.logX ? "CPB" : "Linear";
+  }
+  function effYScale2d() {
+    if (props2d && props2d.yScale) return props2d.yScale;
+    if (!data2d) return "Linear";
+    if (data2d.realTime) return "Linear";
+    return data2d.dbReference > 0
+      && data2d.dbReference !== 1 ? "DB" : "Linear";
+  }
+  function effDbRef2d(entry) {
+    if (props2d && props2d.dbReference > 0)
+      return props2d.dbReference;
+    if (entry && entry.dbReference > 0)
+      return entry.dbReference;
+    return data2d && data2d.dbReference > 0
+      ? data2d.dbReference : 2e-5;
+  }
+  // Acoustic weighting in dB, same A/C formulas as the
+  // ActiveGL2D DLL (B/D/L kept as settings only).
+  function acousticDb2d(kind, f) {
+    if (!(f > 0)) return 0;
+    const f2 = f * f;
+    if (kind === "A") {
+      const ra = (12194.0 * 12194.0 * f2 * f2)
+        / ((f2 + 20.6 * 20.6)
+           * Math.sqrt((f2 + 107.7 * 107.7)
+                       * (f2 + 737.9 * 737.9))
+           * (f2 + 12194.0 * 12194.0));
+      return 20.0 * Math.log10(ra) + 2.0;
+    }
+    if (kind === "C") {
+      const rc = (12194.0 * 12194.0 * f2)
+        / ((f2 + 20.6 * 20.6) * (f2 + 12194.0 * 12194.0));
+      return 20.0 * Math.log10(rc) + 0.06;
+    }
+    return 0;
+  }
+  // Recompute every series display values from the raw
+  // complex samples (NVHLab v71 payload) or, for legacy
+  // display-value payloads, from the embedded magnitude /
+  // signed samples, applying the Function page conversion
+  // and the YAxis scale exactly as the DLL reconvert_one:
+  // real time data keeps its sign under Linear, |v| under
+  // Logarithmic and 20*log10(|v|/ref) under DB (negative
+  // stretches flagged for the yellow draw); spectra take
+  // Coordinate, then (Magnitude only) acoustic + jw
+  // weighting and the spectral unit, then dB under DB.
+  function recompute2d() {
+    if (!data2d) return;
+    if (!props2d) props2d = defaultProps2d();
+    const yScale = effYScale2d();
+    let yLo = Infinity, yHi = -Infinity;
+    let firstValid = Infinity, lastValid = -Infinity;
+    data2d.series.forEach(entry => {
+      const n = entry.baseValues.length;
+      const values = new Array(n);
+      const negative = new Array(n).fill(false);
+      const ref = effDbRef2d(entry);
+      const realTime = entry.realTime;
+      for (let i = 0; i < n; i++) {
+        let v;
+        if (realTime) {
+          const raw = entry.real ? entry.real[i]
+                                 : entry.baseValues[i];
+          if (!isFinite(raw)) { values[i] = NaN; continue; }
+          negative[i] = raw < 0;
+          if (yScale === "DB")
+            v = 20 * Math.log10(
+              Math.max(Math.abs(raw), ref * 1e-10) / ref);
+          else if (yScale === "Logarithmic")
+            v = Math.abs(raw);
+          else v = raw;
+        } else {
+          let re, im;
+          if (entry.real) {
+            re = entry.real[i];
+            im = entry.imag ? entry.imag[i] : 0;
+            if (!isFinite(re) || !isFinite(im)) {
+              values[i] = NaN; continue;
+            }
+          } else if (isFinite(entry.baseValues[i])) {
+            // Legacy display values: dB payloads invert to
+            // the linear magnitude, others are magnitude.
+            re = entry.baseIsDb
+              ? ref * Math.pow(10, entry.baseValues[i] / 20)
+              : Math.abs(entry.baseValues[i]);
+            im = 0;
+          } else { values[i] = NaN; continue; }
+          const mag = entry.power
+            ? Math.sqrt(Math.abs(re)) : Math.hypot(re, im);
+          switch (props2d.coordinate) {
+          case "Phase":
+            v = Math.atan2(im, re) * 180 / Math.PI; break;
+          case "Real Part": v = re; break;
+          case "Imaginary Part": v = im; break;
+          default: v = mag; break;
+          }
+          if (props2d.coordinate === "Magnitude"
+              || props2d.coordinate === "Nyquist") {
+            const f = xValue2d(data2d, i);
+            v *= Math.pow(10,
+              acousticDb2d(props2d.acoustic, f) / 20);
+            const om = 2 * Math.PI
+              * (f > 0 ? f : (entry.df > 0 ? entry.df : 1));
+            if (props2d.jw === "1/(jw)^2") v /= om * om;
+            else if (props2d.jw === "1/(jw)") v /= om;
+            else if (props2d.jw === "jw") v *= om;
+            else if (props2d.jw === "(jw)^2") v *= om * om;
+            let df = entry.df > 0 ? entry.df : 1;
+            if (entry.dataKind === "CPB" && f > 0
+                && i + 1 < n) {
+              const fn = xValue2d(data2d, i + 1);
+              if (fn > f)
+                df = f * (Math.sqrt(fn / f)
+                          - Math.sqrt(f / fn));
+            }
+            const nbw = entry.nbw > 0 ? entry.nbw : 1;
+            if (props2d.spectral === "Power") v = v * v;
+            else if (props2d.spectral
+                     === "Power Spectral Density")
+              v = v * v / (df * nbw);
+            else if (props2d.spectral
+                     === "Root Spectral Density")
+              v = v / Math.sqrt(df * nbw);
+            else if (props2d.spectral
+                     === "Energy Spectral Density")
+              v = v * v / df;
+            if (yScale === "DB") {
+              const powerLike =
+                props2d.spectral === "Power"
+                || props2d.spectral
+                   === "Power Spectral Density"
+                || props2d.spectral
+                   === "Energy Spectral Density";
+              const lin = powerLike
+                ? Math.sqrt(Math.abs(v)) : v;
+              v = 20 * Math.log10(
+                Math.max(lin, ref * 1e-10) / ref);
+            }
+          }
+        }
+        values[i] = v;
+        if (isFinite(v)) {
+          if (v < yLo) yLo = v;
+          if (v > yHi) yHi = v;
+          if (i < firstValid) firstValid = i;
+          if (i > lastValid) lastValid = i;
+        }
+      }
+      entry.values = values;
+      entry.negative = negative;
+    });
+    if (isFinite(yLo) && isFinite(yHi)) {
+      data2d.yMin = yLo; data2d.yMax = yHi;
+    }
+    if (isFinite(firstValid)) {
+      data2d.firstValid = firstValid;
+      data2d.lastValid = lastValid;
+    }
+    data2d.bipolar = yScale === "Linear"
+      && data2d.series.some(e => e.realTime)
+      && data2d.yMin < 0;
+    const amp = data2d.amplitudeUnit || "";
+    data2d.yUnit = yScale === "DB"
+      ? "dB/" + formatRef(effDbRef2d(null))
+        + (amp ? " [" + amp + "]" : "")
+      : amp;
+  }
+  // Function / Y-scale change: reconvert and re-level Y
+  // (X view kept), as the DLL sheet does.
+  function functionChanged2d() {
+    recompute2d();
+    if (data2d && view2d) {
+      const auto = autoView2d(data2d);
+      view2d.y0 = auto.y0; view2d.y1 = auto.y1;
+    }
   }
   // A saved X view extending far past the data (zoomed
   // out, or saved before trailing padding was excluded)
@@ -3706,7 +4425,7 @@
   function save2dState() {
     if (!data2d || !view2d) return;
     const payload = JSON.stringify({
-      version: 2,
+      version: 3,
       objectId: data2d.objectId,
       fingerprint: data2d.fingerprint,
       view: view2d,
@@ -3748,8 +4467,29 @@
         : !(data.objectId && data2d.objectId
             && String(data.objectId)
                !== String(data2d.objectId));
-      const view = resolveSavedView2d(data, data2d);
-      if (view) view2d = view;
+      if (!sameData) {
+        // Per-graph style belongs to one data set; the
+        // Function conversion preferences carry over, as
+        // the NVHLab registry settings do. Switching to
+        // signed time data opens Linear (DLL rule), and a
+        // CPB graph opens as Bar.
+        props2d.seriesStyle = [];
+        props2d.activeSeries = 0;
+        props2d.coordinate = "Magnitude";
+        props2d.spectral = "Root Mean Square";
+        props2d.acoustic = "None";
+        props2d.jw = "None";
+        props2d.dbReference = 0;
+        props2d.xScale = "";
+        props2d.yScale = data2d.realTime ? "Linear" : "";
+        if (data2d.logX)
+          data2d.series.forEach((entry, si) => {
+            seriesStyle2d(si).graphType = "Bar"; });
+      }
+      // Resolved by apply2dPayload after recompute2d, so
+      // the saved view is checked against the converted
+      // values actually shown.
+      pendingSavedView2d = data;
       if (sameData && Array.isArray(data.hidden)
           && data.hidden.length === data2d.series.length)
         data2d.series.forEach((s, i) => {
@@ -3783,7 +4523,7 @@
     // Snapshot for Cancel, like the 3D sheet.
     sheet2dState = {
       view: Object.assign({}, view2d),
-      props: Object.assign({}, props2d),
+      props: JSON.parse(JSON.stringify(props2d)),
       title: props.title, subtitle: props.subtitle,
       hidden: data2d.series.map(s => !s.visible),
       fingerprint: data2d.fingerprint,
@@ -3927,16 +4667,110 @@
       // them with one pair reader for Apply/OK.
       readers.splice(readers.length - 2, 2,
                      () => applyPair("commit"));
-      parent.appendChild(minF.row);
       parent.appendChild(maxF.row);
+      parent.appendChild(minF.row);
     };
-    // Function page: series list with visibility, as in
-    // the NVHLab 2D Function page.
+    // ---- Pages, mirroring the NVHLab ActiveGL2D sheet ----
+    const rebuild = () => {
+      panel2dEl.remove();
+      build2dSheet();
+      panel2dEl.style.display = "block";
+    };
+    const groupLabel = text => {
+      const d = el("div", null, text);
+      d.style.cssText = "font-weight:600;margin:2px 0 0";
+      return d;
+    };
+    const selRow = (label, options, value, apply,
+                    disabled) => {
+      const r = el("div", "ag3d-row ag3d-above");
+      if (label) r.appendChild(el("label", null, label));
+      const sel = el("select");
+      for (const o of options) {
+        const opt = el("option", null, o);
+        opt.value = o;
+        if (o === value) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.disabled = !!disabled;
+      sel.addEventListener("change", () => apply(sel.value));
+      readers.push(() => { if (!sel.disabled)
+                             apply(sel.value); });
+      r.appendChild(sel);
+      return r;
+    };
+    const radioRow = (name, options, value, apply,
+                      disabledValues) => {
+      const r = el("div", "ag3d-row");
+      r.style.flexWrap = "wrap";
+      for (const o of options) {
+        const lab = el("label");
+        lab.style.cssText =
+          "display:flex;align-items:center;gap:3px;flex:none";
+        const inp = el("input");
+        inp.type = "radio"; inp.name = name; inp.value = o;
+        inp.checked = o === value;
+        inp.disabled = !!(disabledValues
+                          && disabledValues.indexOf(o) >= 0);
+        inp.addEventListener("change", () => {
+          if (inp.checked) apply(o);
+        });
+        readers.push(() => {
+          if (inp.checked && !inp.disabled) apply(o);
+        });
+        lab.appendChild(inp);
+        lab.appendChild(el("span", null, o));
+        r.appendChild(lab);
+      }
+      return r;
+    };
+    const btnRow = (label, onClick, disabled) => {
+      const r = el("div", "ag3d-row");
+      const b = el("button", null, label);
+      b.type = "button"; b.disabled = !!disabled;
+      b.style.cssText = "flex:1;padding:4px 6px;cursor:pointer";
+      b.addEventListener("click", onClick);
+      r.appendChild(b);
+      return r;
+    };
+    // Color button like the NVHLab sheet: the button face
+    // is the color, clicking opens the color picker.
+    const colorBtn = (label, get, set) => {
+      const r = el("div", "ag3d-row ag3d-above");
+      if (label) r.appendChild(el("label", null, label));
+      const b = el("button", "ag3d-colorbtn", label || "");
+      b.type = "button";
+      b.style.background = get();
+      const inp = el("input");
+      inp.type = "color"; inp.value = get();
+      inp.style.display = "none";
+      const apply = () => {
+        if (/^#[0-9a-fA-F]{6}$/.test(inp.value)
+            && inp.value !== get()) {
+          set(inp.value);
+          b.style.background = inp.value;
+        }
+      };
+      inp.addEventListener("input", apply);
+      inp.addEventListener("change", apply);
+      readers.push(apply);
+      b.addEventListener("click", () => inp.click());
+      r.appendChild(b);
+      r.appendChild(inp);
+      return r;
+    };
+    const marked = () => Math.max(0, Math.min(
+      props2d.activeSeries || 0, data2d.series.length - 1));
+    const realTime = !!data2d.realTime;
+
+    // Function page.
     const fLeft = col(pages.Function);
     const fRight = col(pages.Function);
+    fLeft.appendChild(groupLabel("Function List"));
     const list = el("div", "ag3d-list");
     data2d.series.forEach((entry, si) => {
       const item = el("div");
+      if (si === marked()) item.className = "on";
       const box = el("input"); box.type = "checkbox";
       box.checked = entry.visible !== false;
       const apply = () => {
@@ -3944,73 +4778,439 @@
           data2d.series[si].visible = box.checked;
       };
       box.addEventListener("change", apply);
+      box.addEventListener("click", e => e.stopPropagation());
       readers.push(apply);
       item.appendChild(box);
-      item.appendChild(el("span", null,
-        " " + entry.name));
+      item.appendChild(el("span", null, " " + entry.name));
       item.title = entry.name;
-      item.style.color =
-        SERIES_COLORS[si % SERIES_COLORS.length];
+      item.style.color = seriesStyle2d(si).color;
+      item.addEventListener("click", () => {
+        if (props2d.activeSeries !== si) {
+          props2d.activeSeries = si;
+          rebuild();
+        }
+      });
       list.appendChild(item);
     });
     fLeft.appendChild(list);
-    fRight.appendChild(el("div", "ag3d-note",
-      "Uncheck a series to hide it. Coordinate / spectral "
-      + "conversion stays in NVHLab; the embedded object "
-      + "shows the display values as embedded."));
-    // XAxis / YAxis pages: view range.
-    const xLeft = col(pages.XAxis); col(pages.XAxis);
+    const colorStyleRow = el("div", "ag3d-row2");
+    colorStyleRow.appendChild(colorBtn("Graph Line Color",
+      () => seriesStyle2d(marked()).color,
+      v => { seriesStyle2d(marked()).color = v; }));
+    const lsWrap = el("div");
+    lsWrap.appendChild(selRow("", LSTYLE2D,
+      seriesStyle2d(marked()).lineStyle, v => {
+        const st = seriesStyle2d(marked());
+        if (st.lineStyle !== v) st.lineStyle = v;
+      }));
+    colorStyleRow.appendChild(lsWrap);
+    fLeft.appendChild(colorStyleRow);
+    fLeft.appendChild(check("CompareMode",
+      props2d.compareMode,
+      v => { props2d.compareMode = v; }));
+    // Coordinate / Spectral / Acoustic / jw do not apply
+    // to real time data; keep the layout, disabled, as
+    // the NVHLab sheet does.
+    fRight.appendChild(selRow("Coordinate", COORD2D,
+      props2d.coordinate, v => {
+        if (props2d.coordinate !== v) {
+          props2d.coordinate = v;
+          functionChanged2d();
+        }
+      }, realTime));
+    fRight.appendChild(selRow("Spectral Unit", SPECTRAL2D,
+      props2d.spectral, v => {
+        if (props2d.spectral !== v) {
+          props2d.spectral = v;
+          functionChanged2d();
+        }
+      }, realTime));
+    const weightRow = el("div", "ag3d-row2");
+    const awWrap = el("div");
+    awWrap.appendChild(selRow("Acoustic Weighting",
+      ACOUSTIC2D, props2d.acoustic, v => {
+        if (props2d.acoustic !== v) {
+          props2d.acoustic = v;
+          functionChanged2d();
+        }
+      }, realTime));
+    const jwWrap = el("div");
+    jwWrap.appendChild(selRow("jw Weighting", JW2D,
+      props2d.jw, v => {
+        if (props2d.jw !== v) {
+          props2d.jw = v;
+          functionChanged2d();
+        }
+      }, realTime));
+    weightRow.appendChild(awWrap);
+    weightRow.appendChild(jwWrap);
+    fRight.appendChild(weightRow);
+    fRight.appendChild(selRow("Graph Type", GTYPE2D,
+      seriesStyle2d(marked()).graphType, v => {
+        const st = seriesStyle2d(marked());
+        if (st.graphType !== v) st.graphType = v;
+      }));
+
+    // XAxis page.
+    const xLeft = col(pages.XAxis);
+    const xRight = col(pages.XAxis);
     axisPair(xLeft, "x0", "x1");
-    xLeft.appendChild(el("div", "ag3d-note",
-      "Unit: " + (data2d.xUnit || "-")
-      + ". Wheel zooms X, drag pans, double-click resets."));
-    const yLeft = col(pages.YAxis); col(pages.YAxis);
-    axisPair(yLeft, "y0", "y1");
-    yLeft.appendChild(el("div", "ag3d-note",
-      "Unit: " + (data2d.yUnit || "-")
-      + ". Shift+wheel zooms Y. Minimum/Maximum apply "
-      + "together on Apply; a negative Minimum shows the "
-      + "negative half of a waveform."));
+    xLeft.appendChild(radioRow("ag2dXScale",
+      ["Linear", "Logarithmic", "CPB"], effXScale2d(),
+      v => {
+        if (effXScale2d() !== v) {
+          props2d.xScale = v;
+          if (v !== "Linear" && view2d.x0 <= 0) {
+            const auto = autoView2d(data2d);
+            view2d.x0 = auto.x0 > 0 ? auto.x0
+              : Math.max(1e-9, view2d.x1 / 1000);
+          }
+          refresh();
+        }
+      }, realTime ? ["Logarithmic", "CPB"] : null));
+    xLeft.appendChild(selRow("Number Format",
+      ["Engineering", "Fixed", "Scientific"],
+      props2d.xFormat, v => { props2d.xFormat = v; }));
+    xLeft.appendChild(selRow("Precision",
+      ["1 digits", "2 digits", "3 digits", "4 digits",
+       "5 digits", "6 digits"],
+      props2d.xPrecision + " digits",
+      v => { props2d.xPrecision = parseInt(v, 10) || 4; }));
+    xRight.appendChild(btnRow("AutoScale", () => {
+      const auto = autoView2d(data2d);
+      view2d.x0 = auto.x0; view2d.x1 = auto.x1;
+      refresh(); rebuild();
+    }));
+    xRight.appendChild(selRow("X-axis Selection",
+      ["Nominal Values", "Actual Values"],
+      props2d.xSelection,
+      v => { props2d.xSelection = v; }));
+    xRight.appendChild(check("Unit", props2d.xUnitVisible,
+      v => { props2d.xUnitVisible = v; }));
+    xRight.appendChild(fieldRow("", "text",
+      props2d.xUnitText || data2d.xUnit || {}, {},
+      inp => { props2d.xUnitText = inp.value; }).row);
+    xRight.appendChild(check("Visible", props2d.xVisible,
+      v => { props2d.xVisible = v; }));
+
+    // YAxis page. The second field is Minimum under
+    // Linear and Range (dB span / decades) under DB /
+    // Logarithmic, as on the NVHLab sheet.
+    const yLeft = col(pages.YAxis);
+    const yRight = col(pages.YAxis);
+    const yScaleNow = effYScale2d();
+    let yMaxInp = null, ySecondInp = null;
+    const applyYPair = () => {
+      if (!view2d || !yMaxInp || !ySecondInp) return;
+      const hi = parseFloat(yMaxInp.value);
+      const second = parseFloat(ySecondInp.value);
+      if (!isFinite(hi) || !isFinite(second)) return;
+      if (yScaleNow === "DB") {
+        if (second > 0) {
+          view2d.y1 = hi; view2d.y0 = hi - second;
+        }
+      } else if (yScaleNow === "Logarithmic") {
+        if (hi > 0 && second > 0) {
+          view2d.y1 = hi;
+          view2d.y0 = hi / Math.pow(10, second);
+        }
+      } else if (second < hi) {
+        view2d.y0 = second; view2d.y1 = hi;
+      }
+    };
+    const yMaxF = fieldRow("Maximum", "number",
+      formatValue(view2d.y1), { step: "any" },
+      () => applyYPair());
+    const ySecondVal = yScaleNow === "DB"
+      ? view2d.y1 - view2d.y0
+      : yScaleNow === "Logarithmic"
+        ? (view2d.y1 > 0 && view2d.y0 > 0
+           ? Math.log10(view2d.y1 / view2d.y0) : 4)
+        : view2d.y0;
+    const ySecondF = fieldRow(
+      yScaleNow === "Linear" ? "Minimum" : "Range",
+      "number", formatValue(ySecondVal), { step: "any" },
+      () => applyYPair());
+    yMaxInp = yMaxF.inp; ySecondInp = ySecondF.inp;
+    readers.splice(readers.length - 2, 2, applyYPair);
+    yLeft.appendChild(yMaxF.row);
+    yLeft.appendChild(ySecondF.row);
+    yLeft.appendChild(fieldRow("DBReference", "text",
+      formatRef(effDbRef2d(null)), { spellcheck: "false" },
+      inp => {
+        const v = parseFloat(inp.value);
+        if (isFinite(v) && v > 0
+            && v !== effDbRef2d(null)) {
+          props2d.dbReference = v;
+          functionChanged2d();
+        }
+      }).row);
+    yLeft.appendChild(radioRow("ag2dYScale",
+      ["Linear", "Logarithmic", "DB"], yScaleNow, v => {
+        if (effYScale2d() !== v) {
+          props2d.yScale = v;
+          functionChanged2d();
+          refresh();
+          rebuild();
+        }
+      }));
+    yLeft.appendChild(selRow("Number Format",
+      ["Engineering", "Fixed", "Scientific"],
+      props2d.yFormat, v => { props2d.yFormat = v; }));
+    yLeft.appendChild(selRow("Precision",
+      ["1 digits", "2 digits", "3 digits", "4 digits",
+       "5 digits", "6 digits"],
+      props2d.yPrecision + " digits",
+      v => { props2d.yPrecision = parseInt(v, 10) || 4; }));
+    const autoY = mode => {
+      const auto = autoView2d(data2d);
+      if (mode === "input"
+          && data2d.inputRange > 0
+          && effYScale2d() === "Linear") {
+        view2d.y0 = -data2d.inputRange;
+        view2d.y1 = data2d.inputRange;
+      } else if (mode === "max") {
+        const span = view2d.y1 - view2d.y0;
+        view2d.y1 = auto.y1;
+        view2d.y0 = effYScale2d() === "Logarithmic"
+          ? auto.y1 / Math.pow(10,
+              Math.max(0.1, Math.log10(
+                Math.max(1e-30, auto.y1))
+                - Math.log10(Math.max(1e-30, auto.y0))))
+          : auto.y1 - span;
+      } else {
+        view2d.y0 = auto.y0; view2d.y1 = auto.y1;
+      }
+      refresh(); rebuild();
+    };
+    yRight.appendChild(btnRow("AutoScale",
+      () => autoY("auto")));
+    yRight.appendChild(btnRow("AutoScale (InputRange)",
+      () => autoY("input")));
+    yRight.appendChild(btnRow("AutoScale (Max)",
+      () => autoY("max")));
+    yRight.appendChild(check("Sync YAxis Scale",
+      props2d.syncYScale,
+      v => { props2d.syncYScale = v; }));
+    yRight.appendChild(check("Sync Weighting",
+      props2d.syncWeighting,
+      v => { props2d.syncWeighting = v; }));
+    yRight.appendChild(check("Unit", props2d.yUnitVisible,
+      v => { props2d.yUnitVisible = v; }));
+    yRight.appendChild(fieldRow("", "text",
+      props2d.yUnitText || data2d.yUnit || {}, {},
+      inp => { props2d.yUnitText = inp.value; }).row);
+    yRight.appendChild(check("Visible", props2d.yVisible,
+      v => { props2d.yVisible = v; }));
+
     // Graph2D page.
     const gLeft = col(pages.Graph2D);
     const gRight = col(pages.Graph2D);
-    gLeft.appendChild(check("Grid", props2d.grid,
-      v => { if (props2d) props2d.grid = v; }));
+    gLeft.appendChild(groupLabel("GraphArea"));
+    gLeft.appendChild(selRow("BackStyle",
+      ["Transparent", "Solid"], props2d.backStyle,
+      v => { props2d.backStyle = v; }));
+    gLeft.appendChild(check("Sync Graph", props2d.syncGraph,
+      v => { props2d.syncGraph = v; }));
+    gLeft.appendChild(check("Sync FillStyle",
+      props2d.syncFill, v => { props2d.syncFill = v; }));
+    gLeft.appendChild(selRow("LineStyle", LSTYLE2D,
+      seriesStyle2d(marked()).lineStyle, v => {
+        seriesStyle2d(marked()).lineStyle = v; }));
+    gLeft.appendChild(selRow("FillStyle", FSTYLE2D,
+      seriesStyle2d(marked()).fillStyle, v => {
+        seriesStyle2d(marked()).fillStyle = v; }));
+    gLeft.appendChild(numRow("LineWidth",
+      seriesStyle2d(marked()).lineWidth, v => {
+        seriesStyle2d(marked()).lineWidth =
+          Math.max(0.5, Math.min(5, v));
+        props2d.lineWidth = seriesStyle2d(marked()).lineWidth;
+      }));
     gLeft.appendChild(check("Legend", props2d.legend,
-      v => { if (props2d) props2d.legend = v; }));
-    gRight.appendChild(numRow("Line Width",
-      props2d.lineWidth, v => {
-        if (props2d) props2d.lineWidth =
-          Math.max(0.5, Math.min(5, v)); }));
+      v => { props2d.legend = v; }));
+    gRight.appendChild(groupLabel("X - Grid"));
+    gRight.appendChild(check("Visible", props2d.xGridVisible,
+      v => { props2d.xGridVisible = v; }));
+    gRight.appendChild(selRow("LineStyle", LSTYLE2D,
+      props2d.xGridStyle, v => { props2d.xGridStyle = v; }));
+    gRight.appendChild(numRow("Width", props2d.xGridWidth,
+      v => { props2d.xGridWidth =
+               Math.max(1, Math.min(5, Math.floor(v))); }));
+    gRight.appendChild(groupLabel("Y - Grid"));
+    gRight.appendChild(check("Visible", props2d.yGridVisible,
+      v => { props2d.yGridVisible = v; }));
+    gRight.appendChild(selRow("LineStyle", LSTYLE2D,
+      props2d.yGridStyle, v => { props2d.yGridStyle = v; }));
+    gRight.appendChild(numRow("Width", props2d.yGridWidth,
+      v => { props2d.yGridWidth =
+               Math.max(1, Math.min(5, Math.floor(v))); }));
+
     // Cursor page.
-    const cLeft = col(pages.Cursor); col(pages.Cursor);
-    cLeft.appendChild(check("Show Cursor", props2d.cursor,
-      v => { if (props2d) props2d.cursor = v;
-             if (!v) cursor2d = null; }));
-    cLeft.appendChild(el("div", "ag3d-note",
-      "Click sets the cursor, arrow keys move it "
-      + "(Shift: 10 steps), Home resets the view."));
+    const cLeft = col(pages.Cursor);
+    const cRight = col(pages.Cursor);
+    cLeft.appendChild(groupLabel("X - Cursor"));
+    cLeft.appendChild(check("Visible",
+      props2d.cursorXVisible,
+      v => { props2d.cursorXVisible = v; }));
+    cLeft.appendChild(selRow("", LSTYLE2D,
+      props2d.cursorXStyle,
+      v => { props2d.cursorXStyle = v; }));
+    cLeft.appendChild(groupLabel("Y - Cursor"));
+    cLeft.appendChild(check("Visible",
+      props2d.cursorYVisible,
+      v => { props2d.cursorYVisible = v; }));
+    cLeft.appendChild(selRow("", LSTYLE2D,
+      props2d.cursorYStyle,
+      v => { props2d.cursorYStyle = v; }));
+    cLeft.appendChild(selRow("CursorMode",
+      ["Main", "Delta", "Harmonic"], props2d.cursorMode,
+      v => { props2d.cursorMode = v; }));
+    cLeft.appendChild(selRow("Cursor Active Mode",
+      ["Main", "Delta", "Harmonic"],
+      props2d.cursorActiveMode,
+      v => { props2d.cursorActiveMode = v; }));
+    cRight.appendChild(check("Cursor Info.",
+      props2d.cursorInfo, v => { props2d.cursorInfo = v; }));
+    cRight.appendChild(check("ViewAllData",
+      props2d.viewAllData, v => { props2d.viewAllData = v; }));
+    const cursorItems = [
+      ["indices", "Cursor Indices"],
+      ["values", "Cursor Values"],
+      ["deltaMax", "DeltaMaximumValue Class"],
+      ["deltaMin", "DeltaMinimumValue Class"],
+      ["maximum", "Maximum Value"],
+      ["minimum", "MinimumValue"],
+      ["reverberation", "ReverberationTime"],
+      ["total", "Total"]];
+    for (const [key, label] of cursorItems)
+      cRight.appendChild(check(label,
+        props2d.cursorItems[key],
+        v => { props2d.cursorItems[key] = v; }));
+    cRight.appendChild(check("View Graph Infomation",
+      props2d.viewGraphInfo,
+      v => { props2d.viewGraphInfo = v; }));
+    cRight.appendChild(numRow("CursorInfo Width",
+      props2d.cursorInfoWidth, v => {
+        props2d.cursorInfoWidth =
+          Math.max(80, Math.min(400, Math.floor(v))); }));
+    cRight.appendChild(check(
+      "Show Cursor Info. Automatically",
+      props2d.autoCursorInfo,
+      v => { props2d.autoCursorInfo = v; }));
+
     // General page.
-    const nLeft = col(pages.General); col(pages.General);
-    nLeft.appendChild(fieldRow("Title", "text", props.title,
-      {}, inp => { props.title = inp.value;
-                    applyTitle(); }).row);
-    nLeft.appendChild(fieldRow("SubTitle", "text",
-      props.subtitle, {},
-      inp => { props.subtitle = inp.value;
+    const nLeft = col(pages.General);
+    const nRight = col(pages.General);
+    nLeft.appendChild(check("ChartTitle Visible",
+      props2d.titleVisible, v => {
+        props2d.titleVisible = v;
+        props.titleVisible = v; applyTitle(); }));
+    nLeft.appendChild(fieldRow("", "text", props.title, {},
+      inp => { props.title = inp.value;
                applyTitle(); }).row);
+    nLeft.appendChild(check("ChartSubTitle Visible",
+      props2d.subtitleVisible, v => {
+        props2d.subtitleVisible = v;
+        props.subtitleVisible = v; applyTitle(); }));
+    nLeft.appendChild(fieldRow("", "text", props.subtitle,
+      {}, inp => { props.subtitle = inp.value;
+                   applyTitle(); }).row);
+    nLeft.appendChild(check("ColorTable Visible",
+      props2d.colorTableVisible,
+      v => { props2d.colorTableVisible = v; }));
+    nLeft.appendChild(numRow("ColorTable Width",
+      props2d.colorTableWidth, v => {
+        props2d.colorTableWidth =
+          Math.max(20, Math.min(300, Math.floor(v))); }));
+    nLeft.appendChild(numRow("ColorTable Color Number",
+      props2d.colorTableNumber, v => {
+        props2d.colorTableNumber =
+          Math.max(2, Math.min(256, Math.floor(v))); }));
+    nRight.appendChild(numRow("Width", props.imageWidth,
+      v => { props.imageWidth =
+               Math.max(16, Math.min(4096, Math.floor(v))); }));
+    nRight.appendChild(btnRow("Copy", () => {
+      try {
+        const cv = renderSnapshotCanvas(2);
+        if (cv && navigator.clipboard
+            && window.ClipboardItem)
+          cv.toBlob(blob => {
+            if (blob)
+              navigator.clipboard.write(
+                [new ClipboardItem({ "image/png": blob })]);
+          });
+      } catch (err) {}
+    }));
+    nRight.appendChild(numRow("Height", props.imageHeight,
+      v => { props.imageHeight =
+               Math.max(16, Math.min(4096, Math.floor(v))); }));
+    nRight.appendChild(btnRow("Print", () => {}, true));
+    nRight.appendChild(radioRow("ag2dImageKind",
+      ["Bitmap File", "Meta File"],
+      props.copyFileKind === "Metafile"
+        ? "Meta File" : "Bitmap File",
+      v => { props.copyFileKind =
+               v === "Meta File" ? "Metafile" : "Bitmapfile"; }));
+    nRight.appendChild(selRow("Bitmap File Resolution",
+      ["72", "150", "300", "600"],
+      String(props.bitmapDpi || 300),
+      v => { props.bitmapDpi = parseInt(v, 10) || 300; }));
+    nRight.appendChild(btnRow("Save", () => {
+      try {
+        const cv = renderSnapshotCanvas(2);
+        if (!cv) return;
+        const a = document.createElement("a");
+        a.href = cv.toDataURL("image/png");
+        a.download = (data2d.name || "NVHLab graph")
+          + ".png";
+        a.click();
+      } catch (err) {}
+    }));
+
     // Color page.
-    const colLeft = col(pages.Color); col(pages.Color);
-    const colorRow = (label, key) =>
-      fieldRow(label, "color", props2d[key], {},
-        inp => {
-          if (props2d
-              && /^#[0-9a-fA-F]{6}$/.test(inp.value))
-            props2d[key] = inp.value;
-        }).row;
-    colLeft.appendChild(colorRow("Graph Back", "backColor"));
-    colLeft.appendChild(colorRow("Grid", "gridColor"));
-    colLeft.appendChild(colorRow("Axis", "axisColor"));
+    const colLeft = col(pages.Color);
+    const colRight = col(pages.Color);
+    const colorField = (parent, label, get, set) =>
+      parent.appendChild(colorBtn(label, get, set));
+    colorField(colLeft, "Control Back Color",
+      () => props2d.controlBack,
+      v => { props2d.controlBack = v; });
+    colorField(colLeft, "Graph Back Color",
+      () => props2d.backColor,
+      v => { props2d.backColor = v; });
+    colorField(colLeft, "Graph Fill Color",
+      () => seriesStyle2d(marked()).fillColor,
+      v => { seriesStyle2d(marked()).fillColor = v; });
+    colorField(colLeft, "Graph Line Color",
+      () => seriesStyle2d(marked()).color,
+      v => { seriesStyle2d(marked()).color = v; });
+    colorField(colLeft, "X - Cursor Color",
+      () => props2d.xCursorColor,
+      v => { props2d.xCursorColor = v; });
+    colorField(colLeft, "Y - Cursor Color",
+      () => props2d.yCursorColor,
+      v => { props2d.yCursorColor = v; });
+    colorField(colRight, "X - Grid Color",
+      () => props2d.xGridColor,
+      v => { props2d.xGridColor = v;
+             props2d.gridColor = v; });
+    colorField(colRight, "Y - Grid Color",
+      () => props2d.yGridColor,
+      v => { props2d.yGridColor = v; });
+    colorField(colRight, "XAxis Font Color",
+      () => props2d.xFontColor,
+      v => { props2d.xFontColor = v; });
+    colorField(colRight, "YAxis Font Color",
+      () => props2d.yFontColor,
+      v => { props2d.yFontColor = v; });
+    colorField(colRight, "Title1 Font Color",
+      () => props2d.titleFontColor, v => {
+        props2d.titleFontColor = v;
+        props.colors.titleFont = v; applyTitle(); });
+    colorField(colRight, "Title Font Color",
+      () => props2d.subtitleFontColor, v => {
+        props2d.subtitleFontColor = v;
+        props.colors.title1Font = v; applyTitle(); });
     for (const k in pages) panel2dEl.appendChild(pages[k]);
     const foot = el("div", "ag3d-foot");
     const okBtn = el("button", null, "OK");
@@ -4030,7 +5230,8 @@
       props2d = sanitizeProps2d(props2d);
       applyTitle();
       sheet2dState.view = Object.assign({}, view2d);
-      sheet2dState.props = Object.assign({}, props2d);
+      sheet2dState.props =
+        JSON.parse(JSON.stringify(props2d));
       sheet2dState.title = props.title;
       sheet2dState.subtitle = props.subtitle;
       sheet2dState.hidden =
@@ -4041,7 +5242,9 @@
     };
     const cancel = () => {
       view2d = Object.assign({}, sheet2dState.view);
-      props2d = Object.assign({}, sheet2dState.props);
+      props2d = sanitizeProps2d(JSON.parse(
+        JSON.stringify(sheet2dState.props)));
+      recompute2d();
       props.title = sheet2dState.title;
       props.subtitle = sheet2dState.subtitle;
       data2d.series.forEach((s, i) => {
@@ -4360,6 +5563,7 @@
     return row;
   }
   function applyTitle() {
+    if (typeof document === "undefined") return;
     const t = document.getElementById("title");
     if (t) {
       t.textContent = props.title;
@@ -5805,7 +7009,9 @@
              resolveSavedView2d, clampSavedViewX,
              settings2dKey, reportAspect,
              updateWordGraphPicture, flush2dSheetEdits,
-             sanitizeProps2d,
+             sanitizeProps2d, recompute2d,
+             effXScale2d, effYScale2d, seriesStyle2d,
+             formatAxis2d,
              resetView2d, draw2d, fitText2d, tickStep,
              formatValue, pngWithDpi,
              renderSnapshotCanvas, snapshotPngBase64,
