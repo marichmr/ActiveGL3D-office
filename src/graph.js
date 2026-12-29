@@ -1,4 +1,4 @@
-// ActiveGL3D Office add-in v23: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v29: WebGL2 demo renderer with
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -76,6 +76,41 @@
 // is the continuous ramp, shading stays smooth and Phong
 // stays off by default; plain (wave) data levels the Y axis
 // to the data interval, widening only, like ag3d_set_surface.
+// v29: task-pane property edits reach the document.
+// Apply/OK in the Word task pane now also replaces the
+// tagged document picture in place (same frame size and
+// tag, snapshot re-rendered at the picture frame aspect
+// so it is never stretched), a snapshot first flushes
+// uncommitted sheet fields, the selection poll never
+// switches graphs while a property sheet is open, and
+// 2D state is saved per graph object so Graph 1/2 in one
+// document no longer overwrite each other. The live 2D
+// graph is letterboxed to the report aspect
+// (imageWidth/imageHeight) inside the task pane instead
+// of filling a tall/wide pane and distorting, trailing
+// -200 dB padding (NVHLab zero-magnitude sentinel) is a
+// gap excluded from the auto range, and a saved view far
+// wider than the data is clamped back to the data so the
+// curve is not squeezed into the left half. Property
+// sheet buttons are OK / Cancel / Apply in both sheets.
+// v28: Word task-pane 2D fixes. The page layout is flex
+// (no fixed calc() reserve), the 2D overlay is positioned
+// from the canvas bounding rect and its backing store is
+// mapped exactly onto the CSS rect at any DPR, legend and
+// tick labels are measured/clamped instead of fixed-width,
+// and Insert snapshot re-renders at the report image size
+// (imageWidth x imageHeight, 2x, PNG DPI metadata) instead
+// of stretching the tall task-pane canvas into the picture
+// frame. The 2D auto Y range always includes negative
+// data; a saved view is restored only for the same data
+// fingerprint, and a legacy saved view that clips the data
+// (e.g. 0..15000 over a +/- waveform) is widened to the
+// data instead of clipping it. Double-click/Home really
+// resets to the auto range. The Word selection poll no
+// longer reloads the shown payload every 600 ms (that
+// reverted property-sheet edits), and 2D Apply/OK re-reads
+// every field (axis pairs together, series by index) and
+// redraws immediately, like the live 3D sheet.
 // v26: clicking a graph picture in Word selects the
 // matching live graph in the task pane (picture alt text
 // carries NVHLabGraph:<objectId>; untagged pictures from
@@ -697,6 +732,17 @@
   // as 0.00.
   function formatTick(v, axis) {
     if (!isFinite(v)) return "";
+    if (props.topViewMode && axis && axis !== props.yAxis) {
+      // Original top-view labels: 0, 25, 50, 168 / 100m, 994m.
+      if (v === 0) return "0";
+      const a = Math.abs(v);
+      if (a >= 0.001 && a < 1)
+        return String(Math.round(v * 1000)) + "m";
+      if (a >= 1000)
+        return String(Math.round(v / 100) / 10).replace(/\.0$/, "") + "k";
+      return String(Math.round(v * 100) / 100)
+        .replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+    }
     if (axis) {
       const prec = axis.precision || 4;
       if (axis.format === "Fixed") return v.toFixed(Math.max(0, prec - 2));
@@ -892,12 +938,27 @@
   // cube plus its axis panels fit the canvas with margins
   // (see computeLayout); pan offsets add on top.
   let lastLayout = null;
+  // Original top view: frequency (X in Hz) vertical with
+  // Z (time/RPM) horizontal; position maps keep X
+  // horizontal and Z vertical. Add-in model Z runs
+  // min(-0.5) -> max(+0.5), so the frequency orientation
+  // is azimuth -90 / elevation -90 here (DLL: 90/90).
+  function topFreqVertical() {
+    return props.topViewMode && props.xAxis.unit === "Hz";
+  }
+  function topViewAngles() {
+    return topFreqVertical()
+      ? { azimuth: -90, elevation: -90 }
+      : { azimuth: 0, elevation: 90 };
+  }
   function mvpFor(az, el, zm, aspect, layout) {
     const a = az * Math.PI / 180, e = el * Math.PI / 180;
     const cx = Math.cos(-e), sx = Math.sin(-e);
     const cy = Math.cos(-a), sy = Math.sin(-a);
     const lay = layout || lastLayout;
     const s = lay ? lay.s * zm : 0.78 * zm;
+    const sX = lay && lay.sx != null ? lay.sx * zm : s;
+    const sY = lay && lay.sy != null ? lay.sy * zm : s;
     // Zoom about the fitted graph center, not the cube
     // origin: the fitted bbox center is offset from the
     // origin (axis panels, triad reserve), so scaling the
@@ -910,9 +971,9 @@
     const oy = lay ? zm * lay.oy + (1 - zm) * cy0 : -0.05;
     // column-major
     return new Float32Array([
-      s * cy / aspect, s * sx * sy, -s * cx * sy, 0,
-      0, s * cx, s * sx, 0,
-      s * sy / aspect, -s * sx * cy, s * cx * cy, 0,
+      sX * cy / aspect, sY * sx * sy, -sY * cx * sy, 0,
+      0, sY * cx, sY * sx, 0,
+      sX * sy / aspect, -sY * sx * cy, sY * cx * cy, 0,
       ox + panX, oy + panY, 0, 1
     ]);
   }
@@ -951,6 +1012,35 @@
   }
   function computeLayoutFit(az, el, w, h, fontSize, yInfo,
                             layout) {
+    if (props.topViewMode) {
+      // 2D-like fill (DLL v30): the surface rectangle fills
+      // the area between the axis strips and the title,
+      // with independent x/y scales.
+      let fontScale = fontSize > 0 ? fontSize / 10 : 1;
+      fontScale = Math.max(0.6, Math.min(1.6, fontScale));
+      const strip = props.graphOnly ? 0 : 56 * fontScale;
+      const ext = props.graphOnly ? 0 : 34 * fontScale;
+      const titleReserve = (props.titleVisible
+          ? (props.titleFontSize || 10) + 10 : 0)
+        + (props.subtitleVisible
+            ? (props.subtitleFontSize || 10) + 8 : 0) + 8;
+      const fv = topFreqVertical();
+      const left = 6 + (fv && props.xAxis.visible ? strip : 0);
+      const right = w - 6 - (props.graphOnly ? 0
+        : fv ? ext : (props.zAxis.visible ? strip : 0));
+      const top = titleReserve + ext;
+      const bottom = h - 6 -
+        ((fv ? props.zAxis.visible : props.xAxis.visible)
+          ? strip : 0);
+      const availW = Math.max(40, right - left);
+      const availH = Math.max(40, bottom - top);
+      const cxPx = (left + right) / 2, cyPx = (top + bottom) / 2;
+      return {
+        s: 1, sx: availW / h, sy: availH / h,
+        ox: cxPx / w * 2 - 1, oy: 1 - cyPx / h * 2,
+        cx: cxPx / w * 2 - 1, cy: 1 - cyPx / h * 2
+      };
+    }
     const am = arrowMetrics(w, h);
     // In TopView the fitted graph fills the canvas, so
     // reserve the chart-title block at the top (DLL layout)
@@ -1079,7 +1169,29 @@
     const orig = originalEdges(m, az);
     let fontScale = fontSize > 0 ? fontSize / 10 : 1;
     fontScale = Math.max(0.6, Math.min(1.6, fontScale));
-    const tickGen = (a) => {
+    const tickGen = (a, axisIdx) => {
+      if (props.topViewMode && a.scale !== "Logarithmic"
+          && a.max > a.min) {
+        // Original nice steps: 0,25,...150,168 and
+        // 0,0.1,...0.9,0.994 (endpoints included).
+        const fv = topFreqVertical();
+        const target = ((axisIdx === 0) === fv) ? 7 : 10;
+        const raw = (a.max - a.min) / target;
+        const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+        let step = mag, bestErr = Infinity;
+        for (const f of [1, 2, 2.5, 5, 10]) {
+          const cand = f * mag;
+          const err = Math.abs(Math.log(cand / raw));
+          if (err < bestErr) { bestErr = err; step = cand; }
+        }
+        const t = [a.min];
+        let v = Math.ceil((a.min + step * 1e-9) / step) * step;
+        while (v < a.max - step * 1e-6 && t.length < 15) {
+          t.push(v); v += step;
+        }
+        t.push(a.max);
+        return t;
+      }
       if (a.scale === "Logarithmic" && a.min > 0 && a.max > a.min) {
         const t=[]; for(let k=0;k<=4;k++)
           t.push(a.min*Math.pow(a.max/a.min,k/4)); return t;
@@ -1089,14 +1201,16 @@
     };
     const defs = [
       { axis: 0, name: "X", cfg: props.xAxis,
-        title: "XAxis[" + props.xAxis.unit + "]",
-        ticks: tickGen(props.xAxis),
+        title: props.topViewMode ? "[" + props.xAxis.unit + "]"
+          : "XAxis[" + props.xAxis.unit + "]",
+        ticks: tickGen(props.xAxis, 0),
         min: props.xAxis.min, max: props.xAxis.max },
       { axis: 1, name: "Y", cfg: props.yAxis, title: yInfo.title,
         ticks: yInfo.ticks, min: yInfo.lo, max: yInfo.hi },
       { axis: 2, name: "Z", cfg: props.zAxis,
-        title: "ZAxis[" + props.zAxis.unit + "]",
-        ticks: tickGen(props.zAxis),
+        title: props.topViewMode ? "[" + props.zAxis.unit + "]"
+          : "ZAxis[" + props.zAxis.unit + "]",
+        ticks: tickGen(props.zAxis, 2),
         min: props.zAxis.min, max: props.zAxis.max }
     ];
     return defs.map(def => {
@@ -1139,6 +1253,25 @@
         if (isOrig) score += 0.01;
         const cand = { edge, A, B, mid, d, len, dist, score };
         if (!best || score > best.score) best = cand;
+      }
+      if (props.topViewMode && def.axis !== 1) {
+        // Original placement: frequency X strip on the
+        // left, Z strip along the bottom (position maps:
+        // X bottom, Z right). Model edges, min -> max.
+        const hy2 = 0.25 * (props.objectHeight || 1);
+        const fv = topFreqVertical();
+        const fixed = def.axis === 0
+          ? [[-0.5, -hy2, fv ? -0.5 : -0.5],
+             [0.5, -hy2, fv ? -0.5 : -0.5]]
+          : (fv ? [[-0.5, -hy2, -0.5], [-0.5, -hy2, 0.5]]
+                : [[0.5, -hy2, -0.5], [0.5, -hy2, 0.5]]);
+        const A = projectFor(m, fixed[0][0], fixed[0][1], fixed[0][2], w, h);
+        const B = projectFor(m, fixed[1][0], fixed[1][1], fixed[1][2], w, h);
+        const d0 = [B[0] - A[0], B[1] - A[1]];
+        const len0 = Math.hypot(d0[0], d0[1]) || 1;
+        best = { edge: fixed, A, B,
+                 mid: [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2],
+                 d: [d0[0] / len0, d0[1] / len0], len: len0 };
       }
       const panel = {
         name: def.name, title: def.title, ticks: def.ticks, cfg: def.cfg,
@@ -1288,6 +1421,7 @@
       });
       // Title reading bottom-to-top along the outer side,
       // shrunk to the strip length so its ends never clip.
+      if (props.topViewMode) ctx.fillStyle = "#ff0000";
       fitFont(panel.title, labelPx, cv.height * 0.92);
       ctx.save();
       ctx.translate(cv.width * 0.85, cv.height / 2);
@@ -1322,6 +1456,7 @@
       labels.forEach((s, i) =>
         draw(s, panel.tickFractions[i] * cv.width,
              cv.height * 0.27, 13 * fs * SS, tickSpacing * 0.96));
+      if (props.topViewMode) ctx.fillStyle = "#ff0000";
       draw(panel.title, cv.width / 2, cv.height * 0.76,
            14 * fs * SS, cv.width * 0.92);
     }
@@ -1392,9 +1527,16 @@
     }
   }
   function vertexLight(item, i, j, flatY) {
-    if (!item || !item.light) return 1;
-    const amb = Math.max(0, Math.min(255, item.ambient)) / 255;
-    const dif = Math.max(0, Math.min(255, item.diffuse)) / 255;
+    if (!item || (!item.light && !props.topViewMode)) return 1;
+    // TopView hillshade parity with the DLL: low ambient,
+    // strong oblique diffuse, exaggerated slope tilt.
+    const top = !!props.topViewMode;
+    const amb = Math.max(0, Math.min(255, item.ambient)) / 255
+      * (top ? 0.35 : 1);
+    const dif = top
+      ? Math.min(1.25,
+          Math.max(0, Math.min(255, item.diffuse)) / 255 * 1.5)
+      : Math.max(0, Math.min(255, item.diffuse)) / 255;
     let n;
     if (flatY != null || !eyeNormals) {
       // Flat map/ceiling: model normal is +Y (or -Y floor).
@@ -1405,9 +1547,17 @@
       const o = (j * NX + i) * 3;
       n = [eyeNormals[o], eyeNormals[o + 1], eyeNormals[o + 2]];
     }
-    const lx = item.lightX == null ? 20 : item.lightX;
-    const ly = item.lightY == null ? 20 : item.lightY;
-    const lz = item.lightZ == null ? -20 : item.lightZ;
+    const lx = top ? -16
+      : item.lightX == null ? 20 : item.lightX;
+    const ly = top ? 12
+      : item.lightY == null ? 20 : item.lightY;
+    const lz = top ? -13
+      : item.lightZ == null ? -20 : item.lightZ;
+    if (top && flatY == null) {
+      n = [n[0] * 2.4, n[1] * 2.4, n[2]];
+      const nl = Math.hypot(n[0], n[1], n[2]) || 1;
+      n = [n[0] / nl, n[1] / nl, n[2] / nl];
+    }
     const ll = Math.hypot(lx, ly, lz) || 1;
     const d = Math.max(0,
       (n[0] * lx + n[1] * ly + n[2] * lz) / ll);
@@ -1553,6 +1703,7 @@
     const planeCenter = { Front:[0,0,.5], Back:[0,0,-.5],
       Left:[-.5,0,0], Right:[.5,0,0], Top:[0,H,0], Bottom:[0,-H,0] };
     for (const name in planeQuads) {
+      if (props.topViewMode) break;
       const pl = props.planes[name];
       if (!pl.visible) continue;
       // Never draw a near vertical wall: it would cover the
@@ -2119,7 +2270,12 @@
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(prog);
     bindColorMap();
-    const aspect = canvas.width / Math.max(1, canvas.height);
+    // Aspect from the CSS rect (the same w/h the layout
+    // and axis panels use), not the rounded backing store:
+    // at fractional DPR the two differ slightly and the
+    // surface and panels disagreed.
+    const aspect = canvas.clientWidth
+      / Math.max(1, canvas.clientHeight);
     gl.uniformMatrix4fv(mvpLoc, false,
                         mvpFor(azimuth, elevation, zoom, aspect));
     const bind = (loc, data) => {
@@ -2245,6 +2401,24 @@
   // (drag rotate / zoom / pick / property sheet) instead of
   // the wave demo. Values are display values already (dB
   // when isDb), row-major nz rows of nx.
+  // A property sheet is built from the graph shown when
+  // it was first opened (Function list, title, axis
+  // fields). Switching to another embedded graph kept
+  // that sheet, so it showed the previous graph's
+  // Function list (e.g. the Gabor demo item over an
+  // Acoustic Map). Drop both sheets on a payload
+  // change; the next open rebuilds from current data.
+  function invalidatePropertySheets() {
+    try {
+      if (panel2dEl) { panel2dEl.remove(); panel2dEl = null; }
+      sheet2dState = null;
+    } catch (err) {}
+    try {
+      if (panelEl) { panelEl.remove(); panelEl = null; }
+      sheetApi = null;
+      if (sheetState) sheetState.open = false;
+    } catch (err) {}
+  }
   function applyNvhlabPayload(data) {
     if (!data || typeof data !== "object") return false;
     if (data.graphType === "2d" || Array.isArray(data.series))
@@ -2298,6 +2472,12 @@
     }
     if (isFinite(data.dbReference) && data.dbReference > 0)
       props.dbReference = +data.dbReference;
+    // Function list follows the embedded graph, not the
+    // demo item the sheet was first built with.
+    props.functionName = externalData.name;
+    if (props.graphItems && props.graphItems[0])
+      props.graphItems[0].title = externalData.name;
+    invalidatePropertySheets();
     return true;
   }
   function payloadFromXml(xml) {
@@ -2394,6 +2574,13 @@
   // selection (tagged pictures included, any count).
   function syncWordSelection() {
     if (!nvhlabPayloads.length) return;
+    // Never switch/reload the shown graph while a
+    // property sheet is open: the poll runs every 600 ms
+    // and a reload would revert the edits being made.
+    if (panel2dEl && panel2dEl.style.display === "block")
+      return;
+    if (typeof panelEl !== "undefined" && panelEl
+        && panelEl.style.display === "block") return;
     if (typeof Word === "undefined" || !Word.run) return;
     if (wordWatchBusy) { wordWatchQueued = true; return; }
     wordWatchBusy = true;
@@ -2425,7 +2612,12 @@
           || pictureTagId(pic.altTextTitle);
         if (id && showNvhlabPayloadById(id)) return;
         // Untagged picture (older document): order match,
-        // only when counts agree, then tag it.
+        // only when counts agree, then tag it. Never reload
+        // the payload that is already shown: this runs on a
+        // 600 ms poll, and re-applying the payload restored
+        // the saved view/props and replaced the series
+        // objects, silently reverting property-sheet edits
+        // (and detaching the sheet's series checkboxes).
         if (body.items.length === nvhlabPayloads.length) {
           const data = nvhlabPayloads[i];
           if (data && data.objectId) {
@@ -2433,7 +2625,8 @@
               PICTURE_TAG + data.objectId;
             await ctx.sync();
           }
-          showNvhlabPayload(i);
+          if (i !== nvhlabPayloadIndex)
+            showNvhlabPayload(i);
         }
         return;
       }
@@ -2497,6 +2690,67 @@
         pic.altTextDescription = PICTURE_TAG + id;
       await ctx.sync();
     }).catch(() => {});
+  }
+  // Replace the shown graph's document picture with a
+  // fresh snapshot, in place: same frame size, same alt
+  // text tag, rendered at the frame aspect. Apply/OK in
+  // the task pane used to redraw only the pane, so the
+  // picture in the document kept the old property values
+  // until a separate Insert snapshot added a second
+  // picture. Word task pane only (content objects are
+  // live in the document already). First matching tagged
+  // picture; an untagged document matches by order when
+  // picture and payload counts agree, as in the poll.
+  let wordPictureBusy = false;
+  let wordPictureQueued = false;
+  function updateWordGraphPicture() {
+    if (typeof Word === "undefined" || !Word.run) return;
+    if (typeof document === "undefined"
+        || !document.getElementById("graphSelector")) return;
+    if (wordPictureBusy) { wordPictureQueued = true; return; }
+    const id = currentObjectId();
+    const index = nvhlabPayloadIndex;
+    if (!id && index < 0) return;
+    wordPictureBusy = true;
+    Word.run(async ctx => {
+      const pics = ctx.document.body.inlinePictures;
+      pics.load("items/altTextDescription,"
+        + "items/altTextTitle,items/width,items/height");
+      await ctx.sync();
+      let pic = null;
+      for (const item of pics.items) {
+        const tag = pictureTagId(item.altTextDescription)
+          || pictureTagId(item.altTextTitle);
+        if (id && tag === id) { pic = item; break; }
+      }
+      if (!pic && index >= 0
+          && pics.items.length === nvhlabPayloads.length)
+        pic = pics.items[index];
+      if (!pic) return;
+      const width = pic.width, height = pic.height;
+      const aspect = width > 0 && height > 0
+        ? width / height : 0;
+      const base64 = snapshotPngBase64(aspect);
+      if (!base64) return;
+      const inserted = pic.getRange()
+        .insertInlinePictureFromBase64(base64, "Replace");
+      inserted.load("width,height");
+      await ctx.sync();
+      if (width > 0) inserted.width = width;
+      if (height > 0) inserted.height = height;
+      if (id) inserted.altTextDescription =
+        PICTURE_TAG + id;
+      await ctx.sync();
+    }).catch(err => {
+      if (typeof console !== "undefined")
+        console.error("updateWordGraphPicture", err);
+    }).then(() => {
+      wordPictureBusy = false;
+      if (wordPictureQueued) {
+        wordPictureQueued = false;
+        updateWordGraphPicture();
+      }
+    });
   }
   // Keep every distinct payload, show the wanted object
   // (content add-in instance id) or the first one.
@@ -2645,6 +2899,93 @@
   // embedded data live in the report.
   const SERIES_COLORS = ["#1f77b4", "#d62728", "#2ca02c",
     "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2"];
+  // Auto Y range for 2D data. Negative data is always
+  // inside the range (a +/- time waveform must not be
+  // clipped at 0); a magnitude that starts at/near zero
+  // keeps a zero baseline instead of a padded negative
+  // axis, and the mirror rule applies at the top.
+  function autoRange2d(yMin, yMax, bipolar) {
+    let lo = yMin, hi = yMax;
+    if (!isFinite(lo) || !isFinite(hi)) { lo = -1; hi = 1; }
+    if (bipolar) {
+      // Bipolar/time data: symmetric range about 0, as
+      // in NVHLab (a +/-4 V waveform on a -4..4 axis),
+      // never a 0-based magnitude axis.
+      const peak = Math.max(Math.abs(lo), Math.abs(hi));
+      const top = peak > 0 ? peak * 1.05 : 1;
+      return { y0: -top, y1: top };
+    }
+    if (!(hi > lo)) { const c = lo; lo = c - 0.5; hi = c + 0.5; }
+    const span = hi - lo, pad = span * 0.05;
+    let y0 = lo - pad, y1 = hi + pad;
+    if (lo >= 0 && lo <= span * 0.1) y0 = 0;
+    if (hi <= 0 && -hi <= span * 0.1) y1 = 0;
+    if (!(y1 > y0)) { y0 = lo - pad; y1 = hi + pad; }
+    return { y0: y0, y1: y1 };
+  }
+  function xValue2d(d, i) {
+    if (d.xValues && i >= 0 && i < d.xValues.length
+        && isFinite(d.xValues[i]))
+      return d.xValues[i];
+    return d.xFirst + d.xDelta * i;
+  }
+  function autoView2d(d) {
+    const r = autoRange2d(d.yMin, d.yMax, d.bipolar);
+    // Valid-data extent, not the padded sample count:
+    // trailing padding samples used to stretch the axis
+    // (data ending near 13 s on a 0..30 axis, squeezed
+    // into the left half of the plot).
+    const i0 = isFinite(d.firstValid) ? d.firstValid : 0;
+    const i1 = isFinite(d.lastValid) ? d.lastValid
+                                     : d.count - 1;
+    let x0 = xValue2d(d, i0);
+    let x1 = xValue2d(d, i1);
+    if (d.logX && x0 > 0 && x1 > x0 && d.count > 1) {
+      // CPB: axis runs lower band edge to upper edge.
+      const ratio = Math.pow(x1 / x0,
+                             1 / Math.max(1, i1 - i0));
+      const edge = Math.sqrt(ratio);
+      x0 /= edge; x1 *= edge;
+    }
+    if (x1 < x0) { const t = x0; x0 = x1; x1 = t; }
+    if (!(x1 > x0)) x1 = x0 + 1;
+    return { x0: x0, x1: x1, y0: r.y0, y1: r.y1 };
+  }
+  // Identity of the embedded data itself, so a view saved
+  // for one graph (or for older data re-embedded under the
+  // same object id) is never restored over different data.
+  // Samples values across every series, not just min/max.
+  function fingerprint2d(d) {
+    let h = 0x811c9dc5;
+    const mix = s => {
+      s = String(s);
+      for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      h ^= 0x2c; h = Math.imul(h, 0x01000193) >>> 0;
+    };
+    mix(d.objectId || ""); mix(d.name || "");
+    mix(d.count); mix(d.xFirst); mix(d.xDelta);
+    mix(d.kind || "");
+    if (d.xValues && d.xValues.length) {
+      mix(d.xValues.length);
+      mix(d.xValues[0]);
+      mix(d.xValues[d.xValues.length - 1]);
+    }
+    mix(d.yMin); mix(d.yMax);
+    for (const s of d.series) {
+      mix(s.name); mix(s.values.length);
+      const n = s.values.length;
+      const steps = Math.min(n, 33);
+      for (let k = 0; k < steps; k++) {
+        const v = s.values[Math.floor(k * (n - 1)
+                                      / Math.max(1, steps - 1))];
+        mix(isFinite(v) ? v.toPrecision(12) : "nan");
+      }
+    }
+    return ("0000000" + h.toString(16)).slice(-8);
+  }
   function apply2dPayload(data) {
     if (!data || !Array.isArray(data.series)
         || !data.series.length) return false;
@@ -2653,37 +2994,61 @@
     for (const entry of data.series) {
       if (!entry || !Array.isArray(entry.values)
           || entry.values.length < 2) continue;
-      const values = entry.values.map(v => +v || 0);
+      // Keep non-finite samples as NaN (drawn as a gap);
+      // mapping them to 0 invented data and Infinity used
+      // to poison the auto range.
+      const values = entry.values.map(v => {
+        if (v === null || v === "") return NaN;
+        const n = +v;
+        if (!isFinite(n)) return NaN;
+        // NVHLab writes -200 dB for zero magnitude; that
+        // is padding/no-data, not a -200 dB measurement.
+        if (data.isDb && n <= -199) return NaN;
+        return n;
+      });
       count = Math.max(count, values.length);
       for (const v of values) {
+        if (!isFinite(v)) continue;
         if (v < yLo2) yLo2 = v;
         if (v > yHi2) yHi2 = v;
       }
       series.push({ name: String(entry.name || "Series"),
-                    values, visible: true });
+                    values, visible: entry.visible !== false });
     }
-    if (!series.length || count < 2) return false;
+    if (!series.length || count < 2
+        || !isFinite(yLo2) || !isFinite(yHi2)) return false;
     const xFirst = isFinite(data.xFirst) ? +data.xFirst : 0;
     const xDelta = isFinite(data.xDelta) && +data.xDelta !== 0
       ? +data.xDelta : 1;
-    if (!(yHi2 > yLo2)) { yHi2 = yLo2 + 1; }
-    const pad = (yHi2 - yLo2) * 0.05;
+    let firstValid = Infinity, lastValid = -Infinity;
+    for (const entry of series)
+      entry.values.forEach((v, i) => {
+        if (!isFinite(v)) return;
+        if (i < firstValid) firstValid = i;
+        if (i > lastValid) lastValid = i;
+      });
+    if (!isFinite(firstValid)) { firstValid = 0;
+                                 lastValid = count - 1; }
+    const xValues = Array.isArray(data.xValues)
+      ? data.xValues.map(v => +v) : null;
+    const kind = String(data.kind || "");
     data2d = {
-      series, count, xFirst, xDelta,
+      series, count, xFirst, xDelta, firstValid, lastValid,
+      xValues: xValues && xValues.length >= 2
+        ? xValues : null,
+      kind: kind,
+      logX: kind === "CPB",
+      bipolar: !!data.bipolar || kind === "Time"
+        || (yLo2 < 0 && yHi2 > 0 && !data.isDb),
+      yMin: yLo2, yMax: yHi2,
       xUnit: String(data.xUnit || ""),
       yUnit: data.isDb ? "dB"
         : String(data.amplitudeUnit || ""),
       name: String(data.name || data.title || "NVHLab graph"),
       objectId: String(data.objectId || "")
     };
-    view2d = {
-      x0: xFirst, x1: xFirst + xDelta * (count - 1),
-      y0: yLo2 - pad, y1: yHi2 + pad
-    };
-    if (view2d.x1 < view2d.x0) {
-      const t = view2d.x0; view2d.x0 = view2d.x1;
-      view2d.x1 = t;
-    }
+    data2d.fingerprint = fingerprint2d(data2d);
+    view2d = autoView2d(data2d);
     cursor2d = null;
     mode2d = true;
     if (!props2d) props2d = defaultProps2d();
@@ -2692,7 +3057,20 @@
     functionMode = false;
     if (data.title) props.title = String(data.title);
     if (data.subtitle) props.subtitle = String(data.subtitle);
+    props.functionName = data2d.name;
+    invalidatePropertySheets();
     ensureOverlay2d();
+    return true;
+  }
+  // Double-click / Home: back to the auto range for the
+  // data actually shown. This must not go through
+  // apply2dPayload/load2dState, which restored the saved
+  // view and made reset a no-op. Props and series
+  // visibility are kept; only the view (and cursor) reset.
+  function resetView2d() {
+    if (!data2d) return false;
+    view2d = autoView2d(data2d);
+    cursor2d = null;
     return true;
   }
   function ensureOverlay2d() {
@@ -2701,7 +3079,7 @@
     overlay2d.id = "gl2d";
     overlay2d.style.cssText =
       "position:absolute;display:none;outline:none;"
-      + "touch-action:none;";
+      + "touch-action:none;z-index:5;";
     overlay2d.tabIndex = 0;
     canvas.parentNode.appendChild(overlay2d);
     let drag = null;
@@ -2709,13 +3087,29 @@
       || { x: 0, y: 0, w: 1, h: 1 };
     const xAt = px => {
       const r = plotRect();
-      return view2d.x0 + (px - r.x) / Math.max(1, r.w)
-        * (view2d.x1 - view2d.x0);
+      const t = (px - r.x) / Math.max(1, r.w);
+      if (data2d.logX && view2d.x0 > 0 && view2d.x1 > 0)
+        return Math.exp(Math.log(view2d.x0) + t
+          * (Math.log(view2d.x1) - Math.log(view2d.x0)));
+      return view2d.x0 + t * (view2d.x1 - view2d.x0);
     };
     const setCursorAt = px => {
       const x = xAt(px);
-      let index = Math.round(
-        (x - data2d.xFirst) / data2d.xDelta);
+      let index;
+      if (data2d.xValues) {
+        index = 0;
+        let best = Infinity;
+        for (let i = 0; i < data2d.count; i++) {
+          const xv = xValue2d(data2d, i);
+          const d = data2d.logX && xv > 0 && x > 0
+            ? Math.abs(Math.log(xv / x))
+            : Math.abs(xv - x);
+          if (d < best) { best = d; index = i; }
+        }
+      } else {
+        index = Math.round(
+          (x - data2d.xFirst) / data2d.xDelta);
+      }
       index = Math.max(0, Math.min(data2d.count - 1, index));
       cursor2d = index;
     };
@@ -2762,15 +3156,7 @@
       }
     }, { passive: false });
     overlay2d.addEventListener("dblclick", () => {
-      if (data2d) apply2dPayload({
-        graphType: "2d", series: data2d.series,
-        xFirst: data2d.xFirst, xDelta: data2d.xDelta,
-        xUnit: data2d.xUnit, name: data2d.name,
-        objectId: data2d.objectId,
-        isDb: data2d.yUnit === "dB",
-        amplitudeUnit: data2d.yUnit,
-        title: props.title, subtitle: props.subtitle
-      });
+      resetView2d();
     });
     overlay2d.addEventListener("contextmenu", e => {
       e.preventDefault();
@@ -2790,7 +3176,7 @@
           cursor2d + (e.key === "ArrowRight" ? step : -step)));
       } else if (e.key === "Home") {
         e.preventDefault();
-        overlay2d.dispatchEvent(new Event("dblclick"));
+        resetView2d();
       }
     });
   }
@@ -2809,104 +3195,205 @@
       return v.toExponential(2);
     return String(Math.round(v * 1000) / 1000);
   }
-  function draw2dFrame() {
-    if (!canvas || !data2d || !view2d) return;
-    ensureOverlay2d();
-    if (!overlay2d) return;
-    const w = canvas.clientWidth, h = canvas.clientHeight;
-    if (w < 10 || h < 10) return;
-    overlay2d.style.display = "block";
-    overlay2d.style.left = canvas.offsetLeft + "px";
-    overlay2d.style.top = canvas.offsetTop + "px";
-    overlay2d.style.width = w + "px";
-    overlay2d.style.height = h + "px";
-    const dpr = (typeof devicePixelRatio !== "undefined"
-                 && devicePixelRatio) || 1;
-    if (overlay2d.width !== Math.round(w * dpr)
-        || overlay2d.height !== Math.round(h * dpr)) {
-      overlay2d.width = Math.round(w * dpr);
-      overlay2d.height = Math.round(h * dpr);
-    }
-    const ctx = overlay2d.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = (props2d && props2d.backColor) || props.colors.graphBack || "#ffffff";
+  function fitText2d(ctx, text, maxW) {
+    text = String(text == null ? "" : text);
+    if (maxW <= 0) return "";
+    if (ctx.measureText(text).width <= maxW) return text;
+    let t = text;
+    while (t.length > 1
+           && ctx.measureText(t + "...").width > maxW)
+      t = t.slice(0, -1);
+    return t + "...";
+  }
+  // Draw the 2D graph into any 2D context at logical size
+  // w x h (CSS pixels). The live overlay and the report
+  // snapshot share this, so the snapshot is a true
+  // re-render at the report aspect, not a stretched copy
+  // of the task-pane canvas. Margins and the legend are
+  // measured from the actual labels: fixed margins and a
+  // fixed 150 px legend clipped "-15000" tick labels and
+  // long series names in the narrow Word task pane.
+  function draw2d(ctx, w, h) {
+    if (!data2d || !view2d || !(w >= 10) || !(h >= 10))
+      return null;
+    if (!(view2d.x1 > view2d.x0)
+        || !(view2d.y1 > view2d.y0)) return null;
+    const back = (props2d && props2d.backColor)
+      || props.colors.graphBack || "#ffffff";
+    ctx.fillStyle = back;
     ctx.fillRect(0, 0, w, h);
-    const plot = { x: 64, y: 12, w: w - 84, h: h - 48 };
-    if (plot.w < 40 || plot.h < 40) return;
-    overlay2d._plot = plot;
-    const xPix = x => plot.x + (x - view2d.x0)
-      / (view2d.x1 - view2d.x0) * plot.w;
-    const yPix = y => plot.y + plot.h
-      - (y - view2d.y0) / (view2d.y1 - view2d.y0) * plot.h;
     ctx.font = "11px Segoe UI, sans-serif";
-    // Grid + ticks.
     const xStep = tickStep(view2d.x1 - view2d.x0, 7);
     const yStep = tickStep(view2d.y1 - view2d.y0, 6);
-    ctx.strokeStyle = props2d && !props2d.grid
-      ? ctx.fillStyle
-      : (props2d && props2d.gridColor) || "#dddddd";
-    ctx.fillStyle = "#333333";
+    const yTicks2 = [];
+    for (let y = Math.ceil(view2d.y0 / yStep) * yStep;
+         y <= view2d.y1 + yStep * 1e-9; y += yStep)
+      yTicks2.push(y);
+    let yLabelW = 0;
+    for (const y of yTicks2)
+      yLabelW = Math.max(yLabelW,
+        ctx.measureText(formatValue(y)).width);
+    const left = Math.max(52, Math.min(
+      yLabelW + 30, Math.max(52, w * 0.38)));
+    const plot = { x: left, y: 10,
+                   w: w - left - 12, h: h - 52 };
+    if (plot.w < 40 || plot.h < 40) return null;
+    const logX = data2d.logX && view2d.x0 > 0
+      && view2d.x1 > view2d.x0;
+    const xPix = x => logX
+      ? plot.x + (Math.log(Math.max(x, view2d.x0))
+          - Math.log(view2d.x0))
+          / (Math.log(view2d.x1) - Math.log(view2d.x0))
+          * plot.w
+      : plot.x + (x - view2d.x0)
+          / (view2d.x1 - view2d.x0) * plot.w;
+    const yPix = y => plot.y + plot.h
+      - (y - view2d.y0) / (view2d.y1 - view2d.y0) * plot.h;
+    const showGrid = !props2d || props2d.grid;
     ctx.lineWidth = 1;
+    // Grid + tick labels (labels clamped inside the canvas).
     ctx.textAlign = "center";
-    for (let x = Math.ceil(view2d.x0 / xStep) * xStep;
-         x <= view2d.x1; x += xStep) {
+    const xTicks = [];
+    if (logX) {
+      const mant = [1, 1.25, 1.6, 2, 2.5, 3.15, 4, 5,
+                    6.3, 8];
+      for (let e = Math.floor(Math.log10(view2d.x0));
+           e <= Math.ceil(Math.log10(view2d.x1)); e++)
+        for (const m of mant) {
+          const v = m * Math.pow(10, e);
+          if (v >= view2d.x0 * 0.999
+              && v <= view2d.x1 * 1.001)
+            xTicks.push(v);
+        }
+    } else {
+      for (let x = Math.ceil(view2d.x0 / xStep) * xStep;
+           x <= view2d.x1 + xStep * 1e-9; x += xStep)
+        xTicks.push(x);
+    }
+    for (const x of xTicks) {
       const px = xPix(x);
-      ctx.beginPath();
-      ctx.moveTo(px, plot.y);
-      ctx.lineTo(px, plot.y + plot.h);
-      ctx.stroke();
-      ctx.fillText(formatValue(x), px, plot.y + plot.h + 16);
+      if (showGrid) {
+        ctx.strokeStyle = (props2d && props2d.gridColor)
+          || "#dddddd";
+        ctx.beginPath();
+        ctx.moveTo(px, plot.y);
+        ctx.lineTo(px, plot.y + plot.h);
+        ctx.stroke();
+      }
+      const label = formatValue(x);
+      const half = ctx.measureText(label).width / 2;
+      ctx.fillStyle = "#333333";
+      ctx.fillText(label,
+        Math.max(half + 1, Math.min(w - half - 1, px)),
+        plot.y + plot.h + 16);
     }
     ctx.textAlign = "right";
-    for (let y = Math.ceil(view2d.y0 / yStep) * yStep;
-         y <= view2d.y1; y += yStep) {
+    for (const y of yTicks2) {
       const py = yPix(y);
-      ctx.beginPath();
-      ctx.moveTo(plot.x, py);
-      ctx.lineTo(plot.x + plot.w, py);
-      ctx.stroke();
+      if (showGrid) {
+        ctx.strokeStyle = (props2d && props2d.gridColor)
+          || "#dddddd";
+        ctx.beginPath();
+        ctx.moveTo(plot.x, py);
+        ctx.lineTo(plot.x + plot.w, py);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#333333";
       ctx.fillText(formatValue(y), plot.x - 6, py + 4);
     }
+    // Zero lines, so a bipolar waveform reads against 0.
+    ctx.strokeStyle = (props2d && props2d.axisColor)
+      || props.colors.graphLine || "#333333";
+    if (view2d.y0 < 0 && view2d.y1 > 0) {
+      ctx.save(); ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(plot.x, yPix(0));
+      ctx.lineTo(plot.x + plot.w, yPix(0));
+      ctx.stroke(); ctx.restore();
+    }
+    if (view2d.x0 < 0 && view2d.x1 > 0) {
+      ctx.save(); ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(xPix(0), plot.y);
+      ctx.lineTo(xPix(0), plot.y + plot.h);
+      ctx.stroke(); ctx.restore();
+    }
     // Frame + axis titles.
-    ctx.strokeStyle = (props2d && props2d.axisColor) || props.colors.graphLine || "#333333";
+    ctx.strokeStyle = (props2d && props2d.axisColor)
+      || props.colors.graphLine || "#333333";
     ctx.strokeRect(plot.x, plot.y, plot.w, plot.h);
     ctx.fillStyle = "#333333";
     ctx.textAlign = "center";
-    ctx.fillText("XAxis" + (data2d.xUnit
-                   ? "[" + data2d.xUnit + "]" : ""),
-                 plot.x + plot.w / 2, h - 6);
+    ctx.fillText(fitText2d(ctx,
+      "XAxis" + (data2d.xUnit ? "[" + data2d.xUnit + "]" : ""),
+      Math.max(10, w - 8)),
+      plot.x + plot.w / 2, h - 6);
     ctx.save();
-    ctx.translate(14, plot.y + plot.h / 2);
+    ctx.translate(12, plot.y + plot.h / 2);
     ctx.rotate(-Math.PI / 2);
-    ctx.fillText("YAxis" + (data2d.yUnit
-                   ? "[" + data2d.yUnit + "]" : ""), 0, 0);
+    ctx.fillText(fitText2d(ctx,
+      "YAxis" + (data2d.yUnit ? "[" + data2d.yUnit + "]" : ""),
+      Math.max(10, plot.h)), 0, 0);
     ctx.restore();
-    // Series lines, clipped to the plot.
+    // Series lines, clipped to the plot. Non-finite
+    // samples break the line instead of drawing to 0.
     ctx.save();
     ctx.beginPath();
     ctx.rect(plot.x, plot.y, plot.w, plot.h);
     ctx.clip();
+    ctx.lineJoin = "round";
     data2d.series.forEach((entry, si) => {
       if (entry.visible === false) return;
       ctx.strokeStyle =
         SERIES_COLORS[si % SERIES_COLORS.length];
       ctx.lineWidth = (props2d && props2d.lineWidth) || 1.5;
+      if (data2d.logX) {
+        // CPB bars spanning their band edges.
+        ctx.fillStyle =
+          SERIES_COLORS[si % SERIES_COLORS.length];
+        const base = yPix(Math.max(view2d.y0,
+                                   Math.min(0, view2d.y1)));
+        for (let i = 0; i < entry.values.length; i++) {
+          const v = entry.values[i];
+          const x = xValue2d(data2d, i);
+          if (!isFinite(v) || !(x > 0)) continue;
+          const ratio = i + 1 < entry.values.length
+            ? xValue2d(data2d, i + 1) / x
+            : i > 0 ? x / xValue2d(data2d, i - 1) : 1;
+          const half = Math.pow(ratio, 0.5 * 0.92);
+          const px0 = xPix(x / half), px1 = xPix(x * half);
+          const py = yPix(v);
+          ctx.globalAlpha = 0.75;
+          ctx.fillRect(px0, Math.min(py, base),
+                       Math.max(1, px1 - px0),
+                       Math.abs(base - py));
+          ctx.globalAlpha = 1;
+          ctx.strokeRect(px0, Math.min(py, base),
+                         Math.max(1, px1 - px0),
+                         Math.abs(base - py));
+        }
+        return;
+      }
       ctx.beginPath();
       let started = false;
       for (let i = 0; i < entry.values.length; i++) {
-        const x = data2d.xFirst + i * data2d.xDelta;
-        if (x < view2d.x0 - Math.abs(data2d.xDelta)
-            || x > view2d.x1 + Math.abs(data2d.xDelta))
+        const v = entry.values[i];
+        const x = xValue2d(data2d, i);
+        if (!isFinite(v)
+            || x < view2d.x0 - Math.abs(data2d.xDelta)
+            || x > view2d.x1 + Math.abs(data2d.xDelta)) {
+          started = false;
           continue;
-        const px = xPix(x), py = yPix(entry.values[i]);
+        }
+        const px = xPix(x), py = yPix(v);
         if (!started) { ctx.moveTo(px, py); started = true; }
         else ctx.lineTo(px, py);
       }
       ctx.stroke();
     });
-    // Cursor line + markers.
+    // Cursor line + markers (visible series only).
     if (cursor2d !== null && (!props2d || props2d.cursor)) {
-      const x = data2d.xFirst + cursor2d * data2d.xDelta;
+      const x = xValue2d(data2d, cursor2d);
       const px = xPix(x);
       ctx.strokeStyle = "#888888";
       ctx.lineWidth = 1;
@@ -2915,7 +3402,9 @@
       ctx.lineTo(px, plot.y + plot.h);
       ctx.stroke();
       data2d.series.forEach((entry, si) => {
-        if (cursor2d >= entry.values.length) return;
+        if (entry.visible === false
+            || cursor2d >= entry.values.length
+            || !isFinite(entry.values[cursor2d])) return;
         ctx.fillStyle =
           SERIES_COLORS[si % SERIES_COLORS.length];
         ctx.beginPath();
@@ -2925,40 +3414,152 @@
       });
     }
     ctx.restore();
-    // Legend.
+    // Legend: measured, clamped inside the plot, names
+    // ellipsized to fit, on a translucent backing so the
+    // waveform does not strike through the text.
     if (!props2d || props2d.legend) {
-    ctx.textAlign = "left";
-    let legendY = plot.y + 14;
-    data2d.series.forEach((entry, si) => {
-      ctx.strokeStyle =
-        SERIES_COLORS[si % SERIES_COLORS.length];
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(plot.x + plot.w - 150, legendY - 4);
-      ctx.lineTo(plot.x + plot.w - 128, legendY - 4);
-      ctx.stroke();
-      ctx.fillStyle = "#222222";
-      ctx.fillText(entry.name, plot.x + plot.w - 122,
-                   legendY);
-      legendY += 16;
-    });
+      const entries = [];
+      data2d.series.forEach((entry, si) => {
+        if (entry.visible !== false)
+          entries.push({ entry: entry, si: si });
+      });
+      if (entries.length) {
+        const rowH = 16;
+        const maxRows = Math.max(1,
+          Math.floor((plot.h - 8) / rowH));
+        const shown = entries.length > maxRows
+          ? entries.slice(0, Math.max(0, maxRows - 1))
+          : entries;
+        const extra = entries.length - shown.length;
+        let nameW = 0;
+        for (const e of shown)
+          nameW = Math.max(nameW,
+            ctx.measureText(e.entry.name).width);
+        if (extra > 0)
+          nameW = Math.max(nameW, ctx.measureText(
+            "+" + extra + " more").width);
+        const boxW = Math.max(56, Math.min(
+          plot.w - 8, nameW + 46));
+        const rows = shown.length + (extra > 0 ? 1 : 0);
+        const boxH = rows * rowH + 8;
+        const boxX = plot.x + plot.w - boxW - 4;
+        const boxY = plot.y + 4;
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = back;
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.globalAlpha = 0.35;
+        ctx.strokeStyle = (props2d && props2d.axisColor)
+          || "#333333";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+        ctx.restore();
+        ctx.textAlign = "left";
+        shown.forEach((e, k) => {
+          const ly = boxY + 16 + k * rowH;
+          ctx.strokeStyle =
+            SERIES_COLORS[e.si % SERIES_COLORS.length];
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(boxX + 8, ly - 4);
+          ctx.lineTo(boxX + 30, ly - 4);
+          ctx.stroke();
+          ctx.fillStyle = "#222222";
+          ctx.fillText(fitText2d(ctx, e.entry.name,
+                                 boxW - 42),
+                       boxX + 36, ly);
+        });
+        if (extra > 0) {
+          ctx.fillStyle = "#222222";
+          ctx.fillText("+" + extra + " more",
+            boxX + 36, boxY + 16 + shown.length * rowH);
+        }
+      }
     }
+    return plot;
+  }
+  function reportAspect() {
+    const iw = isFinite(props.imageWidth)
+      && props.imageWidth > 0 ? props.imageWidth : 640;
+    const ih = isFinite(props.imageHeight)
+      && props.imageHeight > 0 ? props.imageHeight : 480;
+    return Math.max(0.25, Math.min(4, iw / ih));
+  }
+  function draw2dFrame() {
+    if (!canvas || !data2d || !view2d) return;
+    ensureOverlay2d();
+    if (!overlay2d) return;
+    // Position/size from the canvas bounding rect, not
+    // offsetLeft/Top (relative to the offset parent) plus
+    // integer client size: with a scrolled or re-laid-out
+    // task pane those disagreed and the overlay was offset
+    // or sized differently from the canvas under it.
+    const rect = canvas.getBoundingClientRect
+      ? canvas.getBoundingClientRect() : null;
+    const w = rect && rect.width > 0
+      ? rect.width : canvas.clientWidth;
+    const h = rect && rect.height > 0
+      ? rect.height : canvas.clientHeight;
+    if (w < 10 || h < 10) return;
+    const scrollX = typeof window !== "undefined"
+      ? (window.scrollX || 0) : 0;
+    const scrollY = typeof window !== "undefined"
+      ? (window.scrollY || 0) : 0;
+    // Letterbox to the report aspect (imageWidth x
+    // imageHeight, default 640x480): filling a tall or
+    // wide task pane stretched the graph away from the
+    // document picture aspect. Centered in the canvas;
+    // the snapshot uses the same aspect.
+    const aspect = reportAspect();
+    let fw = w, fh = w / aspect;
+    if (fh > h) { fh = h; fw = h * aspect; }
+    overlay2d.style.display = "block";
+    overlay2d.style.left =
+      ((rect ? rect.left : canvas.offsetLeft) + scrollX
+       + (w - fw) / 2) + "px";
+    overlay2d.style.top =
+      ((rect ? rect.top : canvas.offsetTop) + scrollY
+       + (h - fh) / 2) + "px";
+    overlay2d.style.width = fw + "px";
+    overlay2d.style.height = fh + "px";
+    const dpr = Math.min(3,
+      (typeof devicePixelRatio !== "undefined"
+       && devicePixelRatio) || 1);
+    const bw = Math.max(1, Math.round(fw * dpr));
+    const bh = Math.max(1, Math.round(fh * dpr));
+    if (overlay2d.width !== bw || overlay2d.height !== bh) {
+      overlay2d.width = bw;
+      overlay2d.height = bh;
+    }
+    const ctx = overlay2d.getContext("2d");
+    if (!ctx) return;
+    // Map logical (CSS) pixels exactly onto the backing
+    // store: bw/w and bh/h separately, so rounding the
+    // backing size at fractional DPR (1.25/1.5 display
+    // scaling) cannot squash the drawing.
+    ctx.setTransform(bw / fw, 0, 0, bh / fh, 0, 0);
+    overlay2d._plot = draw2d(ctx, fw, fh);
     const info = document.getElementById("cursorInfo");
     if (info) {
+      let text;
       if (cursor2d !== null) {
-        const x = data2d.xFirst + cursor2d * data2d.xDelta;
+        const x = xValue2d(data2d, cursor2d);
         const parts = data2d.series.map(entry =>
           entry.name + "=" + (cursor2d < entry.values.length
+            && isFinite(entry.values[cursor2d])
             ? formatValue(entry.values[cursor2d]) : "-"));
-        info.textContent = "Cursor X=" + formatValue(x)
+        text = "Cursor X=" + formatValue(x)
           + (data2d.xUnit ? " " + data2d.xUnit : "")
           + ", " + parts.join(", ")
           + (data2d.yUnit ? " [" + data2d.yUnit + "]" : "");
       } else {
-        info.textContent = data2d.name
+        text = data2d.name
           + "  (NVHLab 2D data, click: cursor, wheel: zoom,"
           + " drag: pan, double-click: reset, right-click: Properties)";
       }
+      // Assigning every frame forces layout in the pane;
+      // only touch the DOM when the text actually changes.
+      if (info.textContent !== text) info.textContent = text;
     }
   }
 
@@ -2970,65 +3571,166 @@
   // Color. Before v24 the 2D overlay swallowed the
   // right-click and the button opened the 3D sheet.
   const SETTINGS_2D_KEY = "activegl2d.props.v1";
+  // One document can hold several graphs (Word Graph
+  // 1/2); a single shared key made Apply on one graph
+  // overwrite the other's saved view/hidden series, so
+  // edits vanished when switching back. Save per object;
+  // the legacy shared key is still read as a fallback.
+  function settings2dKey() {
+    const id = data2d
+      && (data2d.objectId || data2d.fingerprint);
+    return id ? SETTINGS_2D_KEY + "." + id
+              : SETTINGS_2D_KEY;
+  }
   let props2d = null, panel2dEl = null, sheet2dState = null;
   function defaultProps2d() {
     return { grid: true, legend: true, cursor: true,
              lineWidth: 1.5, backColor: "#ffffff",
              gridColor: "#dddddd", axisColor: "#333333" };
   }
+  function sanitizeProps2d(p) {
+    const out = Object.assign(defaultProps2d(),
+      p && typeof p === "object" ? p : {});
+    out.grid = !!out.grid;
+    out.legend = !!out.legend;
+    out.cursor = !!out.cursor;
+    out.lineWidth = isFinite(out.lineWidth)
+      ? Math.max(0.5, Math.min(5, +out.lineWidth)) : 1.5;
+    for (const k of ["backColor", "gridColor", "axisColor"])
+      if (!/^#[0-9a-fA-F]{6}$/.test(String(out[k] || "")))
+        out[k] = defaultProps2d()[k];
+    return out;
+  }
+  // A saved X view extending far past the data (zoomed
+  // out, or saved before trailing padding was excluded)
+  // squeezes the curve into part of the plot; pull such
+  // a side back to the data extent. Zoomed-in views and
+  // modest margins, and the Y range the user set on the
+  // YAxis page, are kept as saved.
+  function clampSavedViewX(view, d) {
+    const auto = autoView2d(d);
+    const span = Math.abs(auto.x1 - auto.x0) || 1;
+    if (view.x0 < auto.x0 - span * 0.25) view.x0 = auto.x0;
+    if (view.x1 > auto.x1 + span * 0.25) view.x1 = auto.x1;
+    if (!(view.x1 > view.x0)) { view.x0 = auto.x0;
+                                view.x1 = auto.x1; }
+    return view;
+  }
+  // Which saved view, if any, may be restored over d?
+  //  * Fingerprinted save (v28+): only the exact same
+  //    data gets its saved view back (an intentional zoom
+  //    persists; different/re-embedded data starts auto).
+  //  * Legacy save (no fingerprint): a view that contains
+  //    the data is kept, but a view that clips the data
+  //    -- the reported 0..15000 axis over a negative-going
+  //    waveform, saved from another graph or older data
+  //    under the same/empty object id -- is widened to
+  //    the union with the auto range, never clipped.
+  function resolveSavedView2d(saved, d) {
+    if (!saved || !d || !saved.view) return null;
+    const v = saved.view;
+    if (!isFinite(v.x0) || !isFinite(v.x1)
+        || !isFinite(v.y0) || !isFinite(v.y1)
+        || !(v.x1 > v.x0) || !(v.y1 > v.y0)) return null;
+    if (saved.fingerprint) {
+      if (saved.fingerprint !== d.fingerprint) return null;
+      return clampSavedViewX(
+        { x0: +v.x0, x1: +v.x1, y0: +v.y0, y1: +v.y1 }, d);
+    }
+    if (saved.objectId && d.objectId
+        && String(saved.objectId) !== String(d.objectId))
+      return null;
+    const auto = autoView2d(d);
+    const epsX = Math.abs(auto.x1 - auto.x0) * 1e-9;
+    const epsY = Math.abs(auto.y1 - auto.y0) * 1e-9;
+    const contains =
+      v.x0 <= auto.x0 + epsX && v.x1 >= auto.x1 - epsX
+      && v.y0 <= d.yMin + epsY && v.y1 >= d.yMax - epsY;
+    if (contains)
+      return clampSavedViewX(
+        { x0: +v.x0, x1: +v.x1, y0: +v.y0, y1: +v.y1 }, d);
+    return clampSavedViewX(
+      { x0: Math.min(v.x0, auto.x0),
+        x1: Math.max(v.x1, auto.x1),
+        y0: Math.min(v.y0, auto.y0),
+        y1: Math.max(v.y1, auto.y1) }, d);
+  }
   function save2dState() {
     if (!data2d || !view2d) return;
     const payload = JSON.stringify({
-      objectId: data2d.objectId, view: view2d,
-      props: props2d, title: props.title,
+      version: 2,
+      objectId: data2d.objectId,
+      fingerprint: data2d.fingerprint,
+      view: view2d,
+      props: sanitizeProps2d(props2d), title: props.title,
       subtitle: props.subtitle,
       hidden: data2d.series.map(s => !s.visible) });
     const st = officeSettings();
     if (st) {
-      try { st.set(SETTINGS_2D_KEY, payload);
+      try { st.set(settings2dKey(), payload);
             st.saveAsync(() => {}); } catch (err) {}
     } else if (!inOffice()) {
-      try { localStorage.setItem(SETTINGS_2D_KEY, payload); }
+      try { localStorage.setItem(settings2dKey(), payload); }
       catch (err) {}
     }
   }
   function load2dState() {
     let raw = null;
     const st = officeSettings();
-    if (st) { try { raw = st.get(SETTINGS_2D_KEY); }
-              catch (err) {} }
-    else if (!inOffice()) {
-      try { raw = localStorage.getItem(SETTINGS_2D_KEY); }
+    if (st) {
+      try { raw = st.get(settings2dKey())
+               || st.get(SETTINGS_2D_KEY); }
+      catch (err) {}
+    } else if (!inOffice()) {
+      try { raw = localStorage.getItem(settings2dKey())
+               || localStorage.getItem(SETTINGS_2D_KEY); }
       catch (err) {}
     }
-    if (!raw) return;
+    if (!raw || !data2d) return;
     try {
       const data = typeof raw === "string"
         ? JSON.parse(raw) : raw;
-      if (!data || (data.objectId && data2d
-          && data.objectId !== data2d.objectId)) return;
-      if (data.props)
-        props2d = Object.assign(defaultProps2d(), data.props);
-      if (data.view && isFinite(data.view.x0)
-          && isFinite(data.view.x1)
-          && data.view.x1 > data.view.x0
-          && data.view.y1 > data.view.y0)
-        view2d = data.view;
-      if (Array.isArray(data.hidden) && data2d)
+      if (!data || typeof data !== "object") return;
+      // Display preferences (grid/legend/colors/...) are
+      // the user's and carry across graphs; view, hidden
+      // series and title belong to one data set only.
+      if (data.props) props2d = sanitizeProps2d(data.props);
+      const sameData = data.fingerprint
+        ? data.fingerprint === data2d.fingerprint
+        : !(data.objectId && data2d.objectId
+            && String(data.objectId)
+               !== String(data2d.objectId));
+      const view = resolveSavedView2d(data, data2d);
+      if (view) view2d = view;
+      if (sameData && Array.isArray(data.hidden)
+          && data.hidden.length === data2d.series.length)
         data2d.series.forEach((s, i) => {
           s.visible = !data.hidden[i]; });
-      if (data.title) props.title = String(data.title);
-      if (data.subtitle)
+      if (sameData && data.title)
+        props.title = String(data.title);
+      if (sameData && data.subtitle)
         props.subtitle = String(data.subtitle);
     } catch (err) { /* keep defaults */ }
   }
   function openPropertySheet(page) {
     if (mode2d && data2d) { open2dSheet(); return; }
+    // Rebuild after a payload change dropped the sheet
+    // (invalidatePropertySheets), so the Function list
+    // and fields belong to the graph now shown.
+    if (!sheetApi) sheetApi = buildPropertySheet();
     if (sheetApi) sheetApi.open(page || "Function");
   }
   function open2dSheet() {
     if (!data2d || !view2d) return;
     if (!props2d) props2d = defaultProps2d();
+    // Already open for this data: keep it (and its Cancel
+    // snapshot). A right-click fires both contextmenu and
+    // pointerup in some webviews, and re-opening rebuilt
+    // the sheet and re-snapshotted over the user's edits.
+    if (panel2dEl && panel2dEl.style.display === "block"
+        && sheet2dState
+        && sheet2dState.fingerprint === data2d.fingerprint)
+      return;
     if (panel2dEl) panel2dEl.remove();
     // Snapshot for Cancel, like the 3D sheet.
     sheet2dState = {
@@ -3036,6 +3738,7 @@
       props: Object.assign({}, props2d),
       title: props.title, subtitle: props.subtitle,
       hidden: data2d.series.map(s => !s.visible),
+      fingerprint: data2d.fingerprint,
       dirty: false, page: "Function" };
     build2dSheet();
     panel2dEl.style.display = "block";
@@ -3046,6 +3749,10 @@
       sheetApi = buildPropertySheet();
     }
     panel2dEl = el("div", "ag3d-panel");
+    // Keep OK/Cancel/Apply captions in English; the
+    // Office webview auto-translate renamed them.
+    panel2dEl.setAttribute("translate", "no");
+    panel2dEl.setAttribute("lang", "en");
     panel2dEl.id = "ag2dPanel";
     panel2dEl.style.display = "none";
     const head = el("div", "ag3d-head");
@@ -3080,22 +3787,101 @@
       const c = el("div", "ag3d-col");
       page.appendChild(c); return c;
     };
-    const check = (label, value, onChange) => {
+    // Every control registers a reader that copies its
+    // current field value into the live state. Edits apply
+    // live (like the 3D sheet), and Apply/OK re-reads all
+    // fields before saving, so a value whose input/change
+    // event never fired (unblurred field, color picker in
+    // the Office webview) is still applied -- before, Apply
+    // only saved whatever the live handlers had caught.
+    // Readers resolve series/props/view through the current
+    // objects by index/key, never captured entries, so a
+    // payload reload cannot detach the sheet.
+    const readers = [];
+    sheet2dReaders = readers;
+    const refresh = () => {
+      try { draw2dFrame(); } catch (err) {}
+    };
+    const check = (label, value, apply) => {
       const r = el("div", "ag3d-row ag3d-check");
       const box = el("input"); box.type = "checkbox";
       box.checked = !!value;
       box.addEventListener("change",
-        () => onChange(box.checked));
+        () => apply(box.checked));
+      readers.push(() => apply(box.checked));
       r.appendChild(box);
       r.appendChild(el("label", null, label));
       return r;
     };
-    const numRow = (label, value, onChange) =>
-      inputRow(label, "number", formatValue(value),
+    const fieldRow = (label, type, value, attrs, apply) => {
+      const r = el("div", "ag3d-row");
+      if (label) r.appendChild(el("label", null, label));
+      const inp = el("input");
+      inp.type = type; inp.value = value;
+      for (const k in attrs) inp.setAttribute(k, attrs[k]);
+      inp.addEventListener("input", () => apply(inp));
+      inp.addEventListener("change", () => apply(inp));
+      readers.push(() => apply(inp));
+      r.appendChild(inp);
+      return { row: r, inp: inp };
+    };
+    const numRow = (label, value, apply) =>
+      fieldRow(label, "number", formatValue(value),
         { step: "any" }, inp => {
           const v = parseFloat(inp.value);
-          if (isFinite(v)) onChange(v);
-        });
+          if (isFinite(v)) apply(v);
+        }).row;
+    // Axis Minimum/Maximum as a pair. Before, each field
+    // was rejected silently when it crossed the other end
+    // (set Minimum above the current Maximum, press Apply,
+    // nothing changed). Now the pair is read together:
+    // moving one end past the other shifts the other end
+    // by the old span (and updates its field), so the new
+    // range can then be typed in either order.
+    const axisPair = (parent, loKey, hiKey) => {
+      let minInp = null, maxInp = null;
+      const applyPair = which => {
+        if (!view2d || !minInp || !maxInp) return;
+        const lo = parseFloat(minInp.value);
+        const hi = parseFloat(maxInp.value);
+        const span = view2d[hiKey] - view2d[loKey];
+        if (isFinite(lo) && isFinite(hi)) {
+          if (lo < hi) {
+            view2d[loKey] = lo; view2d[hiKey] = hi;
+          } else if (which === "min") {
+            view2d[loKey] = lo;
+            view2d[hiKey] = lo + Math.abs(span || 1);
+            maxInp.value = formatValue(view2d[hiKey]);
+          } else if (which === "max") {
+            view2d[hiKey] = hi;
+            view2d[loKey] = hi - Math.abs(span || 1);
+            minInp.value = formatValue(view2d[loKey]);
+          } else if (lo > hi) {
+            view2d[loKey] = hi; view2d[hiKey] = lo;
+          } else {
+            view2d[loKey] = lo - Math.abs(span || 1) / 2;
+            view2d[hiKey] = hi + Math.abs(span || 1) / 2;
+          }
+        } else if (isFinite(lo) && lo < view2d[hiKey]) {
+          view2d[loKey] = lo;
+        } else if (isFinite(hi) && hi > view2d[loKey]) {
+          view2d[hiKey] = hi;
+        }
+      };
+      const minF = fieldRow("Minimum", "number",
+        formatValue(view2d[loKey]), { step: "any" },
+        () => applyPair("min"));
+      const maxF = fieldRow("Maximum", "number",
+        formatValue(view2d[hiKey]), { step: "any" },
+        () => applyPair("max"));
+      minInp = minF.inp; maxInp = maxF.inp;
+      // fieldRow registered per-field readers; replace
+      // them with one pair reader for Apply/OK.
+      readers.splice(readers.length - 2, 2,
+                     () => applyPair("commit"));
+      parent.appendChild(minF.row);
+      parent.appendChild(maxF.row);
+    };
     // Function page: series list with visibility, as in
     // the NVHLab 2D Function page.
     const fLeft = col(pages.Function);
@@ -3105,11 +3891,16 @@
       const item = el("div");
       const box = el("input"); box.type = "checkbox";
       box.checked = entry.visible !== false;
-      box.addEventListener("change",
-        () => { entry.visible = box.checked; });
+      const apply = () => {
+        if (data2d && data2d.series[si])
+          data2d.series[si].visible = box.checked;
+      };
+      box.addEventListener("change", apply);
+      readers.push(apply);
       item.appendChild(box);
       item.appendChild(el("span", null,
         " " + entry.name));
+      item.title = entry.name;
       item.style.color =
         SERIES_COLORS[si % SERIES_COLORS.length];
       list.appendChild(item);
@@ -3121,65 +3912,75 @@
       + "shows the display values as embedded."));
     // XAxis / YAxis pages: view range.
     const xLeft = col(pages.XAxis); col(pages.XAxis);
-    xLeft.appendChild(numRow("Minimum", view2d.x0,
-      v => { if (v < view2d.x1) view2d.x0 = v; }));
-    xLeft.appendChild(numRow("Maximum", view2d.x1,
-      v => { if (v > view2d.x0) view2d.x1 = v; }));
+    axisPair(xLeft, "x0", "x1");
     xLeft.appendChild(el("div", "ag3d-note",
       "Unit: " + (data2d.xUnit || "-")
       + ". Wheel zooms X, drag pans, double-click resets."));
     const yLeft = col(pages.YAxis); col(pages.YAxis);
-    yLeft.appendChild(numRow("Minimum", view2d.y0,
-      v => { if (v < view2d.y1) view2d.y0 = v; }));
-    yLeft.appendChild(numRow("Maximum", view2d.y1,
-      v => { if (v > view2d.y0) view2d.y1 = v; }));
+    axisPair(yLeft, "y0", "y1");
     yLeft.appendChild(el("div", "ag3d-note",
       "Unit: " + (data2d.yUnit || "-")
-      + ". Shift+wheel zooms Y."));
+      + ". Shift+wheel zooms Y. Minimum/Maximum apply "
+      + "together on Apply; a negative Minimum shows the "
+      + "negative half of a waveform."));
     // Graph2D page.
     const gLeft = col(pages.Graph2D);
     const gRight = col(pages.Graph2D);
     gLeft.appendChild(check("Grid", props2d.grid,
-      v => { props2d.grid = v; }));
+      v => { if (props2d) props2d.grid = v; }));
     gLeft.appendChild(check("Legend", props2d.legend,
-      v => { props2d.legend = v; }));
+      v => { if (props2d) props2d.legend = v; }));
     gRight.appendChild(numRow("Line Width",
       props2d.lineWidth, v => {
-        props2d.lineWidth =
+        if (props2d) props2d.lineWidth =
           Math.max(0.5, Math.min(5, v)); }));
     // Cursor page.
     const cLeft = col(pages.Cursor); col(pages.Cursor);
     cLeft.appendChild(check("Show Cursor", props2d.cursor,
-      v => { props2d.cursor = v;
+      v => { if (props2d) props2d.cursor = v;
              if (!v) cursor2d = null; }));
     cLeft.appendChild(el("div", "ag3d-note",
       "Click sets the cursor, arrow keys move it "
       + "(Shift: 10 steps), Home resets the view."));
     // General page.
     const nLeft = col(pages.General); col(pages.General);
-    nLeft.appendChild(inputRow("Title", "text", props.title,
-      {}, inp => { props.title = inp.value; applyTitle(); }));
-    nLeft.appendChild(inputRow("SubTitle", "text",
+    nLeft.appendChild(fieldRow("Title", "text", props.title,
+      {}, inp => { props.title = inp.value;
+                    applyTitle(); }).row);
+    nLeft.appendChild(fieldRow("SubTitle", "text",
       props.subtitle, {},
-      inp => { props.subtitle = inp.value; applyTitle(); }));
+      inp => { props.subtitle = inp.value;
+               applyTitle(); }).row);
     // Color page.
     const colLeft = col(pages.Color); col(pages.Color);
     const colorRow = (label, key) =>
-      inputRow(label, "color", props2d[key], {},
-        inp => { props2d[key] = inp.value; });
+      fieldRow(label, "color", props2d[key], {},
+        inp => {
+          if (props2d
+              && /^#[0-9a-fA-F]{6}$/.test(inp.value))
+            props2d[key] = inp.value;
+        }).row;
     colLeft.appendChild(colorRow("Graph Back", "backColor"));
     colLeft.appendChild(colorRow("Grid", "gridColor"));
     colLeft.appendChild(colorRow("Axis", "axisColor"));
     for (const k in pages) panel2dEl.appendChild(pages[k]);
     const foot = el("div", "ag3d-foot");
-    const okBtn = el("button", null, "확인");
-    const cancelBtn = el("button", null, "취소");
-    const applyBtn = el("button", null, "적용(A)");
+    const okBtn = el("button", null, "OK");
+    const cancelBtn = el("button", null, "Cancel");
+    const applyBtn = el("button", null, "Apply");
     for (const b of [okBtn, cancelBtn, applyBtn])
       b.type = "button";
     const close = () => {
       panel2dEl.style.display = "none"; };
     const commit = () => {
+      // Re-read every field first (see readers above),
+      // then snapshot for Cancel, save, and redraw now
+      // instead of waiting for the next animation frame.
+      for (const read of readers) {
+        try { read(); } catch (err) {}
+      }
+      props2d = sanitizeProps2d(props2d);
+      applyTitle();
       sheet2dState.view = Object.assign({}, view2d);
       sheet2dState.props = Object.assign({}, props2d);
       sheet2dState.title = props.title;
@@ -3187,6 +3988,8 @@
       sheet2dState.hidden =
         data2d.series.map(s => !s.visible);
       save2dState();
+      refresh();
+      updateWordGraphPicture();
     };
     const cancel = () => {
       view2d = Object.assign({}, sheet2dState.view);
@@ -3196,6 +3999,7 @@
       data2d.series.forEach((s, i) => {
         s.visible = !sheet2dState.hidden[i]; });
       applyTitle();
+      refresh();
       close();
     };
     okBtn.addEventListener("click",
@@ -3203,6 +4007,13 @@
     applyBtn.addEventListener("click", commit);
     cancelBtn.addEventListener("click", cancel);
     closeBtn.addEventListener("click", cancel);
+    panel2dEl.addEventListener("keydown", e => {
+      if (e.key === "Escape") cancel();
+    });
+    // Immediate redraw after any live edit, even if the
+    // animation loop is throttled in the task pane.
+    panel2dEl.addEventListener("input", refresh);
+    panel2dEl.addEventListener("change", refresh);
     foot.appendChild(okBtn);
     foot.appendChild(cancelBtn);
     foot.appendChild(applyBtn);
@@ -3397,7 +4208,8 @@
         sheetState.prevView = { azimuth: azimuth,
           elevation: elevation, zoom: zoom,
           panX: panX, panY: panY };
-      azimuth = 0; elevation = 90; zoom = 1;
+      const ta = topViewAngles();
+      azimuth = ta.azimuth; elevation = ta.elevation; zoom = 1;
       panX = 0; panY = 0;
     }
     restorePlaneImages(data.planeImages);
@@ -3550,15 +4362,199 @@
     // smeared the whole graph, colors and photo alike.
     if (canvas) canvas.style.filter = "";
   }
-  function snapshotCanvas(scale) {
-    const out=document.createElement("canvas");
-    out.width=Math.round((props.imageWidth||640)*(scale||1));
-    out.height=Math.round((props.imageHeight||480)*(scale||1));
-    const ctx=out.getContext("2d");
-    ctx.fillStyle=props.colors.graphBack;
-    ctx.fillRect(0,0,out.width,out.height);
-    ctx.drawImage(canvas,0,0,out.width,out.height);
+  // Report snapshot, re-rendered at the Image Size
+  // (imageWidth x imageHeight, default 640x480) times a
+  // supersample factor. Before, the live canvas was
+  // stretched into that box with drawImage, so a tall,
+  // narrow Word task-pane graph was squashed vertically
+  // (legend and all) in the inserted picture; and in 2D
+  // mode it copied the WebGL canvas under the overlay,
+  // not the 2D graph at all.
+  // Re-read every field of the open 2D sheet so a value
+  // whose input/change event never fired (unblurred
+  // field, color picker) still reaches the snapshot.
+  let sheet2dReaders = null;
+  function flush2dSheetEdits() {
+    if (!sheet2dReaders || !panel2dEl
+        || panel2dEl.style.display !== "block") return;
+    for (const read of sheet2dReaders) {
+      try { read(); } catch (err) {}
+    }
+    if (props2d) props2d = sanitizeProps2d(props2d);
+    applyTitle();
+  }
+  function renderSnapshotCanvas(scale, aspectOverride) {
+    flush2dSheetEdits();
+    const ss = isFinite(scale)
+      ? Math.max(0.25, Math.min(4, +scale)) : 1;
+    let iw = Math.max(16, Math.min(4096,
+      Math.round(props.imageWidth || 640)));
+    let ih = Math.max(16, Math.min(4096,
+      Math.round(props.imageHeight || 480)));
+    // Render at the document picture frame aspect when
+    // replacing it, so forcing the PNG into that frame
+    // cannot stretch the graph.
+    if (isFinite(aspectOverride) && aspectOverride > 0) {
+      const a = Math.max(0.25, Math.min(4, aspectOverride));
+      iw = 960; ih = Math.max(16, Math.round(iw / a));
+    }
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(iw * ss));
+    out.height = Math.max(1, Math.round(ih * ss));
+    const ctx = out.getContext("2d");
+    ctx.fillStyle = (mode2d && props2d
+                     && props2d.backColor)
+      || props.colors.graphBack || "#ffffff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    if (mode2d && data2d && view2d) {
+      ctx.setTransform(out.width / iw, 0, 0,
+                       out.height / ih, 0, 0);
+      draw2d(ctx, iw, ih);
+      return out;
+    }
+    if (canvas && gl && canvas.clientWidth > 0
+        && canvas.clientHeight > 0) {
+      // Temporarily size the WebGL canvas to the report
+      // aspect and draw one frame there, then restore.
+      // Synchronous, so nothing paints at the wrong size;
+      // the ResizeObserver also re-syncs the backing
+      // store afterwards.
+      const savedCss = canvas.style.cssText;
+      const savedW = canvas.width, savedH = canvas.height;
+      try {
+        canvas.style.cssText = savedCss
+          + ";width:" + iw + "px;height:" + ih
+          + "px;flex:none;";
+        canvas.width = out.width;
+        canvas.height = out.height;
+        drawFrame();
+        ctx.drawImage(canvas, 0, 0, out.width, out.height);
+        return out;
+      } finally {
+        canvas.style.cssText = savedCss;
+        const dpr = Math.min(3,
+          (typeof devicePixelRatio !== "undefined"
+           && devicePixelRatio) || 1);
+        canvas.width = canvas.clientWidth > 0
+          ? Math.max(1, Math.round(canvas.clientWidth * dpr))
+          : savedW;
+        canvas.height = canvas.clientHeight > 0
+          ? Math.max(1, Math.round(canvas.clientHeight * dpr))
+          : savedH;
+      }
+    }
+    // Fallback: fit the current canvas inside the box
+    // without changing its aspect (letterbox).
+    const src = (mode2d && overlay2d) ? overlay2d : canvas;
+    if (src && src.width > 0 && src.height > 0) {
+      const f = Math.min(out.width / src.width,
+                         out.height / src.height);
+      const dw = src.width * f, dh = src.height * f;
+      ctx.drawImage(src, (out.width - dw) / 2,
+                    (out.height - dh) / 2, dw, dh);
+    }
     return out;
+  }
+  function snapshotCanvas(scale) {
+    return renderSnapshotCanvas(scale || 1);
+  }
+  // Insert/replace a PNG pHYs chunk so Word inserts the
+  // snapshot at its intended physical size. A canvas PNG
+  // carries no DPI, so Word assumes 96 dpi and a 2x
+  // (1280x960) snapshot arrived 13.3 inches wide and had
+  // to be dragged back into the picture frame, distorting
+  // it. At 192 dpi it arrives 6.67 x 5 inches, the 640x480
+  // report size. Returns the input unchanged on any
+  // problem.
+  function pngWithDpi(base64, dpi) {
+    try {
+      if (typeof atob === "undefined"
+          || typeof btoa === "undefined"
+          || !isFinite(dpi) || dpi <= 0) return base64;
+      const bin = atob(base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++)
+        bytes[i] = bin.charCodeAt(i);
+      const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+      if (bytes.length < 33
+          || sig.some((b, i) => bytes[i] !== b))
+        return base64;
+      const ppm = Math.round(dpi / 0.0254);
+      const data = new Uint8Array(9);
+      const put32 = (arr, off, v) => {
+        arr[off] = (v >>> 24) & 255;
+        arr[off + 1] = (v >>> 16) & 255;
+        arr[off + 2] = (v >>> 8) & 255;
+        arr[off + 3] = v & 255;
+      };
+      put32(data, 0, ppm); put32(data, 4, ppm); data[8] = 1;
+      const crcTable = pngWithDpi._crc
+        || (pngWithDpi._crc = (() => {
+          const t = new Int32Array(256);
+          for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++)
+              c = (c & 1) ? (0xedb88320 ^ (c >>> 1))
+                          : (c >>> 1);
+            t[n] = c;
+          }
+          return t;
+        })());
+      const crc32 = arr => {
+        let c = 0xffffffff;
+        for (let i = 0; i < arr.length; i++)
+          c = crcTable[(c ^ arr[i]) & 255] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const type = [112, 72, 89, 115]; // pHYs
+      const chunk = new Uint8Array(21);
+      put32(chunk, 0, 9);
+      chunk.set(type, 4);
+      chunk.set(data, 8);
+      put32(chunk, 17, crc32(chunk.subarray(4, 17)));
+      // Walk all chunks first: replace an existing pHYs
+      // wherever it sits, else insert right after IHDR
+      // (the first chunk, ending at 33).
+      let out = null, off = 8, ihdrEnd = -1;
+      while (off + 8 <= bytes.length) {
+        const len = (bytes[off] << 24)
+          | (bytes[off + 1] << 16)
+          | (bytes[off + 2] << 8) | bytes[off + 3];
+        const name = String.fromCharCode(
+          bytes[off + 4], bytes[off + 5],
+          bytes[off + 6], bytes[off + 7]);
+        if (len < 0 || off + 12 + len > bytes.length) break;
+        if (name === "pHYs" && len === 9) {
+          out = new Uint8Array(bytes);
+          out.set(chunk, off);
+          break;
+        }
+        off += 12 + len;
+        if (name === "IHDR") ihdrEnd = off;
+      }
+      if (!out && ihdrEnd > 0) {
+        out = new Uint8Array(bytes.length + chunk.length);
+        out.set(bytes.subarray(0, ihdrEnd), 0);
+        out.set(chunk, ihdrEnd);
+        out.set(bytes.subarray(ihdrEnd),
+                ihdrEnd + chunk.length);
+      }
+      if (!out) return base64;
+      let s = "";
+      for (let i = 0; i < out.length; i += 0x8000)
+        s += String.fromCharCode.apply(null,
+          out.subarray(i, i + 0x8000));
+      return btoa(s);
+    } catch (err) {
+      return base64;
+    }
+  }
+  // Base64 PNG for Insert snapshot into the document:
+  // report aspect at 2x, with matching DPI metadata.
+  function snapshotPngBase64(aspectOverride) {
+    const cv = renderSnapshotCanvas(2, aspectOverride);
+    const base64 = cv.toDataURL("image/png").split(",")[1];
+    return pngWithDpi(base64, 192);
   }
   function saveImage() {
     // Bitmap DPI scales the saved image (96 DPI = 1x).
@@ -3682,7 +4678,7 @@
         + ".ag3d-note{font-size:11px;color:#555;line-height:1.45;margin:8px 0 0}"
         + ".ag3d-list{border:1px solid #bbb;background:#fff;padding:6px;margin:0;height:168px;overflow:auto}"
         + ".ag3d-list.tall{height:196px}"
-        + ".ag3d-list div{padding:3px 4px;cursor:pointer;white-space:nowrap}"
+        + ".ag3d-list div{padding:3px 4px;cursor:pointer;white-space:normal;word-break:break-word}"
         + ".ag3d-list div.on{background:#cce8ff}"
         + ".ag3d-btns{display:flex;gap:8px;margin:0;flex-wrap:wrap}"
         + ".ag3d-btns button{flex:1;padding:5px 8px;font:12px 'Segoe UI',sans-serif;cursor:pointer;white-space:nowrap}"
@@ -3707,6 +4703,8 @@
       });
     }
     panelEl = el("div", "ag3d-panel");
+    panelEl.setAttribute("translate", "no");
+    panelEl.setAttribute("lang", "en");
     panelEl.style.display = "none";
     const head = el("div", "ag3d-head");
     head.appendChild(el("span", null, "ActiveGL3D Property Page"));
@@ -3995,7 +4993,8 @@
           sheetState.prevView = { azimuth: azimuth,
             elevation: elevation, zoom: zoom,
             panX: panX, panY: panY };
-          azimuth = 0; elevation = 90; zoom = 1;
+          const ta = topViewAngles();
+      azimuth = ta.azimuth; elevation = ta.elevation; zoom = 1;
           panX = 0; panY = 0;
         } else if (sheetState.prevView) {
           azimuth = sheetState.prevView.azimuth;
@@ -4440,17 +5439,19 @@
 
     // ---- Footer: OK / Cancel / Apply (original captions) ----
     const foot = el("div", "ag3d-foot");
-    const okBtn = el("button", null, "확인");
-    const cancelBtn = el("button", null, "취소");
-    const applyBtn = el("button", null, "적용(A)");
+    const okBtn = el("button", null, "OK");
+    const cancelBtn = el("button", null, "Cancel");
+    const applyBtn = el("button", null, "Apply");
     for (const b of [okBtn, cancelBtn, applyBtn]) b.type = "button";
     const updateApply = () => { applyBtn.disabled = !sheetState.dirty; };
     okBtn.addEventListener("click", () => {
       takeSnapshot(); saveState(); close();
+      updateWordGraphPicture();
     });
     cancelBtn.addEventListener("click", () => cancel());
     applyBtn.addEventListener("click", () => {
       takeSnapshot(); saveState(); updateApply();
+      updateWordGraphPicture();
     });
     foot.appendChild(okBtn);
     foot.appendChild(cancelBtn);
@@ -4607,10 +5608,17 @@
     });
 
     const resize = () => {
-      canvas.width = Math.max(1, Math.round(
-        canvas.clientWidth * devicePixelRatio));
-      canvas.height = Math.max(1, Math.round(
-        canvas.clientHeight * devicePixelRatio));
+      const dpr = Math.min(3,
+        (typeof devicePixelRatio !== "undefined"
+         && devicePixelRatio) || 1);
+      const bw = Math.max(1, Math.round(
+        canvas.clientWidth * dpr));
+      const bh = Math.max(1, Math.round(
+        canvas.clientHeight * dpr));
+      // Assigning width/height clears the drawing buffer
+      // even when unchanged; only resize on a real change.
+      if (canvas.width !== bw) canvas.width = bw;
+      if (canvas.height !== bh) canvas.height = bh;
     };
     new ResizeObserver(resize).observe(canvas); resize();
     let dragging = false, lx = 0, ly = 0;
@@ -4700,6 +5708,7 @@
                                         : canvas,
     properties: () => props,
     currentObjectId, tagInsertedSnapshot,
+    snapshotPngBase64,
     // Pure-logic hooks for headless tests.
     _test: { convertValue, formatTick, formatRef, niceRange,
              manualTicks, computePanels, computeLayout,
@@ -4744,6 +5753,14 @@
              getView2d: () => view2d,
              openPropertySheet, open2dSheet,
              getProps2d: () => props2d,
+             autoRange2d, autoView2d, fingerprint2d,
+             resolveSavedView2d, clampSavedViewX,
+             settings2dKey, reportAspect,
+             updateWordGraphPicture, flush2dSheetEdits,
+             sanitizeProps2d,
+             resetView2d, draw2d, fitText2d, tickStep,
+             formatValue, pngWithDpi,
+             renderSnapshotCanvas, snapshotPngBase64,
              getHeights: () => heights }
   };
   if (typeof window !== "undefined") window.ActiveGL3D = api;
