@@ -2989,6 +2989,50 @@
   function apply2dPayload(data) {
     if (!data || !Array.isArray(data.series)
         || !data.series.length) return false;
+    // Legacy payloads (NVHLab <= v69) shipped a
+    // Vold-Kalman Amplitude envelope as signed raw Pa
+    // (isDb false, bipolar true), so Word drew it on a
+    // symmetric -0.6..0.6 Pa axis instead of the
+    // 20..100 dB axis NVHLab shows. An all-nonnegative
+    // Amplitude series with a dB reference is a
+    // magnitude envelope: convert it to dB here so
+    // documents embedded before the fix also display
+    // correctly without re-embedding.
+    let isDb = !!data.isDb;
+    const dbRef = isFinite(data.dbReference)
+      ? +data.dbReference : 0;
+    if (!isDb && dbRef > 0 && dbRef !== 1) {
+      const names = data.series.map(
+        e => String((e && e.name) || "")).join(" ")
+        + " " + String(data.name || data.title || "");
+      let allNonNegative = true, anyValue = false;
+      for (const entry of data.series) {
+        if (!entry || !Array.isArray(entry.values)) continue;
+        for (const v of entry.values) {
+          const n = +v;
+          if (!isFinite(n)) continue;
+          anyValue = true;
+          if (n < 0) { allNonNegative = false; break; }
+        }
+        if (!allNonNegative) break;
+      }
+      if (anyValue && allNonNegative
+          && /Amplitude/.test(names)) {
+        for (const entry of data.series) {
+          if (!entry || !Array.isArray(entry.values))
+            continue;
+          entry.values = entry.values.map(v => {
+            const n = +v;
+            if (!isFinite(n)) return v;
+            if (n <= 0) return -200;
+            return 20 * Math.log10(n / dbRef);
+          });
+        }
+        isDb = true;
+        data = Object.assign({}, data,
+          { isDb: true, bipolar: false });
+      }
+    }
     const series = [];
     let count = 0, yLo2 = Infinity, yHi2 = -Infinity;
     for (const entry of data.series) {
@@ -3003,7 +3047,7 @@
         if (!isFinite(n)) return NaN;
         // NVHLab writes -200 dB for zero magnitude; that
         // is padding/no-data, not a -200 dB measurement.
-        if (data.isDb && n <= -199) return NaN;
+        if (isDb && n <= -199) return NaN;
         return n;
       });
       count = Math.max(count, values.length);
@@ -3038,11 +3082,15 @@
         ? xValues : null,
       kind: kind,
       logX: kind === "CPB",
-      bipolar: !!data.bipolar || kind === "Time"
-        || (yLo2 < 0 && yHi2 > 0 && !data.isDb),
+      bipolar: !isDb && (!!data.bipolar
+        || (kind === "Time" && yLo2 < 0)
+        || (yLo2 < 0 && yHi2 > 0)),
       yMin: yLo2, yMax: yHi2,
       xUnit: String(data.xUnit || ""),
-      yUnit: data.isDb ? "dB"
+      yUnit: isDb
+        ? "dB/" + formatRef(dbRef > 0 ? dbRef : 2e-5)
+          + (data.amplitudeUnit
+             ? " [" + String(data.amplitudeUnit) + "]" : "")
         : String(data.amplitudeUnit || ""),
       name: String(data.name || data.title || "NVHLab graph"),
       objectId: String(data.objectId || "")
