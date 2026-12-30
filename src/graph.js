@@ -1,4 +1,7 @@
-// ActiveGL3D Office add-in v37: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v39: WebGL2 demo renderer with
+// v39: modernized 2D/3D property panels (white pages,
+// #0F6CBD accent, rounded corners) with a ! help button
+// that explains the current page and the focused item.
 // axis info panels and the full nine-page property sheet
 // (Function, General, XAxis, YAxis, ZAxis, Graph3D, Plane,
 // Cursor, Color), following the original DLL pages.
@@ -3589,13 +3592,23 @@
     });
     overlay2d.addEventListener("keydown", e => {
       if (!data2d) return;
-      const step = e.shiftKey ? 10 : 1;
-      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      // Unified 2D/3D arrows: Left/Right = X (one tap
+      // ~1px of samples), Up/Down = 1-sample fine X
+      // (Z in 3D), Shift or Ctrl = x10.
+      const fine = e.key === "ArrowUp" ||
+                   e.key === "ArrowDown";
+      let step = fine ? 1
+        : (data2d.count <= 2000 ? 1
+           : Math.max(1, Math.floor(data2d.count / 500)));
+      if (e.shiftKey || e.ctrlKey) step *= 10;
+      if (e.key.startsWith("Arrow")) {
         e.preventDefault();
         if (cursor2d === null) cursor2d = 0;
+        const fwd = e.key === "ArrowRight" ||
+                    e.key === "ArrowUp";
         cursor2d = Math.max(0, Math.min(
           data2d.count - 1,
-          cursor2d + (e.key === "ArrowRight" ? step : -step)));
+          cursor2d + (fwd ? step : -step)));
       } else if (e.key === "Home") {
         e.preventDefault();
         resetView2d();
@@ -4817,7 +4830,7 @@
     const head = el("div", "ag3d-head");
     head.appendChild(
       el("span", null, "ActiveGL2D Property Page"));
-    const closeBtn = el("button", null, "×");
+    const closeBtn = el("button", null, "\u00D7");
     closeBtn.type = "button"; closeBtn.title = "Close";
     head.appendChild(closeBtn);
     panel2dEl.appendChild(head);
@@ -4835,13 +4848,17 @@
     }
     tabs.appendChild(row);
     panel2dEl.appendChild(tabs);
+    let helpApi2d = null;
     function showPage(name) {
       sheet2dState.page = name;
       for (const k in pages) {
         pages[k].classList.toggle("on", k === name);
         tabBtns[k].classList.toggle("on", k === name);
       }
+      if (helpApi2d) helpApi2d.pageChanged();
     }
+    helpApi2d = attachHelp(panel2dEl, head, tabs,
+                           () => sheet2dState.page);
     const col = page => {
       const c = el("div", "ag3d-col");
       page.appendChild(c); return c;
@@ -4949,7 +4966,7 @@
     };
     const groupLabel = text => {
       const d = el("div", null, text);
-      d.style.cssText = "font-weight:600;margin:2px 0 0";
+      d.className = "ag3d-section";
       return d;
     };
     const selRow = (label, options, value, apply,
@@ -4999,7 +5016,7 @@
       const r = el("div", "ag3d-row");
       const b = el("button", null, label);
       b.type = "button"; b.disabled = !!disabled;
-      b.style.cssText = "flex:1;padding:4px 6px;cursor:pointer";
+      b.style.cssText = "flex:1;padding:4px 6px;cursor:pointer;background:#fff;border:1px solid #D6DEE8;border-radius:6px;color:#1B1B1B";
       b.addEventListener("click", onClick);
       r.appendChild(b);
       return r;
@@ -5808,6 +5825,214 @@
     if (text != null) e.textContent = text;
     return e;
   }
+
+  // ! help for the property panels: page descriptions plus
+  // per-item descriptions matched by row-label substring
+  // (first match wins, specific labels first). Korean text
+  // is written as \u escapes to keep the source ASCII.
+  const HELP_PAGES = {
+    Function: "\uD568\uC218 \uBAA9\uB85D\uACFC \uC88C\uD45C\uACC4(Magnitude/Phase \uB4F1), \uC2A4\uD399\uD2B8\uB7FC \uB2E8\uC704, \uC74C\uD5A5\u00B7jw \uAC00\uC911, \uADF8\uB798\uD504 \uC885\uB958\uB97C \uC815\uD569\uB2C8\uB2E4. \uD56D\uBAA9\uC744 \uB204\uB974\uBA74 \uADF8 \uD56D\uBAA9 \uC124\uBA85\uC774 \uC5EC\uAE30\uC5D0 \uD45C\uC2DC\uB429\uB2C8\uB2E4.",
+    General: "\uCC28\uD2B8 \uC81C\uBAA9\u00B7\uBD80\uC81C\uBAA9, \uCE7C\uB77C\uD14C\uC774\uBE14, \uC774\uBBF8\uC9C0 \uD06C\uAE30\uC640 \uBCF5\uC0AC\u00B7\uC778\uC1C4\u00B7\uC800\uC7A5 \uB4F1 \uC804\uCCB4 \uD45C\uC2DC\uB97C \uC815\uD569\uB2C8\uB2E4.",
+    XAxis: "X\uCD95\uC758 \uCD5C\uB300\u00B7\uCD5C\uC18C\uAC12, \uC2A4\uCF00\uC77C(Linear/Logarithmic/CPB), \uC22B\uC790 \uD615\uC2DD\uACFC \uB2E8\uC704 \uD45C\uC2DC\uB97C \uC815\uD569\uB2C8\uB2E4. AutoScale\uC740 \uB370\uC774\uD130\uC5D0 \uB9DE\uCDB0 \uBC94\uC704\uB97C \uB2E4\uC2DC \uC7A1\uC2B5\uB2C8\uB2E4.",
+    YAxis: "Y\uCD95\uC758 \uCD5C\uB300\uAC12\uACFC \uBC94\uC704(Range), dB \uAE30\uC900\uAC12(DBReference), \uC2A4\uCF00\uC77C(Linear/Logarithmic/DB)\uACFC \uC22B\uC790 \uD615\uC2DD\uC744 \uC815\uD569\uB2C8\uB2E4.",
+    ZAxis: "Z\uCD95\uC758 \uCD5C\uB300\u00B7\uCD5C\uC18C\uAC12, \uC2A4\uCF00\uC77C(Linear/Logarithmic/CPB), \uC22B\uC790 \uD615\uC2DD\uACFC \uB2E8\uC704 \uD45C\uC2DC\uB97C \uC815\uD569\uB2C8\uB2E4. AutoScale\uC740 \uB370\uC774\uD130\uC5D0 \uB9DE\uCDB0 \uBC94\uC704\uB97C \uB2E4\uC2DC \uC7A1\uC2B5\uB2C8\uB2E4.",
+    Graph3D: "\uADF8\uB798\uD504 \uD56D\uBAA9\uC744 \uCD94\uAC00\u00B7\uC0AD\uC81C\uD558\uACE0 \uC120\uD0DD\uD55C \uD56D\uBAA9\uC758 \uC885\uB958, \uC0C9\uC0C1, \uC870\uBA85(Light), \uD22C\uBA85\uB3C4(Alpha)\uC640 \uC74C\uC601 \uBC29\uC2DD\uC744 \uC815\uD569\uB2C8\uB2E4.",
+    Graph2D: "\uADF8\uB798\uD504 \uC601\uC5ED \uBC30\uACBD, \uC120\u00B7\uCC44\uC6B0\uAE30 \uC885\uB958\uC640 \uAD75\uAE30, \uBC94\uB840, X/Y \uACA9\uC790\uC120(Grid)\uC744 \uC815\uD569\uB2C8\uB2E4.",
+    Plane: "\uC55E\u00B7\uB4A4\u00B7\uC88C\u00B7\uC6B0\u00B7\uC0C1\u00B7\uD558 \uD3C9\uBA74 \uC911 \uC120\uD0DD\uD55C \uD3C9\uBA74\uC758 \uD22C\uBA85\uB3C4, \uD14D\uC2A4\uCC98 \uADF8\uB9BC, \uB4A4\uC9D1\uAE30\u00B7\uD68C\uC804\uACFC \uACA9\uC790\uC120(Gridline)\uC744 \uC815\uD569\uB2C8\uB2E4.",
+    Cursor: "\uCEE4\uC11C\uC758 \uD45C\uC2DC\uC640 \uC120 \uC885\uB958, \uCEE4\uC11C \uC815\uBCF4\uCC3D\uC5D0 \uBCF4\uC5EC \uC904 \uAC12(\uC778\uB371\uC2A4\u00B7\uAC12\u00B7\uCD5C\uB300\u00B7\uCD5C\uC18C \uB4F1)\uC744 \uC815\uD569\uB2C8\uB2E4.",
+    Color: "\uBC30\uACBD\u00B7\uC120\u00B7\uCEE4\uC11C\u00B7\uAE00\uC790 \uC0C9\uC0C1\uC744 \uC815\uD569\uB2C8\uB2E4. \uC0C9\uC0C1 \uBC84\uD2BC\uC744 \uB204\uB974\uBA74 \uC0C9\uC0C1 \uC120\uD0DD\uCC3D\uC774 \uC5F4\uB9AC\uACE0, Color Map\uC740 \uD45C\uBA74 \uC0C9\uC0C1 \uB2E8\uACC4\uB97C \uC815\uD569\uB2C8\uB2E4.",
+  };
+  const HELP_ITEMS = [
+    ["Color Map", "\uD45C\uBA74 \uC0C9\uC0C1 \uB2E8\uACC4\uC758 \uC0C9\uC0C1\uD45C(Default/Jet/Turbo \uB4F1)\uB97C \uACE0\uB985\uB2C8\uB2E4."],
+    ["CursorInfo Width", "\uCEE4\uC11C \uC815\uBCF4\uCC3D\uC758 \uB108\uBE44\uB97C \uD53D\uC140 \uB2E8\uC704\uB85C \uC815\uD569\uB2C8\uB2E4."],
+    ["Graph Information", "\uCEE4\uC11C \uC815\uBCF4\uC640 \uD568\uAED8 \uBCF4\uC5EC \uC904 \uADF8\uB798\uD504 \uC124\uBA85 \uBB38\uAD6C\uC785\uB2C8\uB2E4."],
+    ["Show Cursor Info", "\uCEE4\uC11C\uB97C \uC6C0\uC9C1\uC77C \uB54C \uCEE4\uC11C \uC815\uBCF4\uCC3D\uC744 \uC790\uB3D9\uC73C\uB85C \uBCF4\uC5EC \uC90D\uB2C8\uB2E4."],
+    ["View Graph Infomation", "\uCEE4\uC11C \uC815\uBCF4\uCC3D\uC5D0 \uADF8\uB798\uD504 \uC815\uBCF4\uB97C \uD568\uAED8 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["View Graph Information", "\uCEE4\uC11C \uC815\uBCF4\uCC3D\uC5D0 \uADF8\uB798\uD504 \uC815\uBCF4\uB97C \uD568\uAED8 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["ViewAllData", "\uBAA8\uB4E0 \uC2DC\uB9AC\uC988\uC758 \uCEE4\uC11C \uAC12\uC744 \uD55C\uAEBC\uBC88\uC5D0 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Cursor Indices", "\uCEE4\uC11C \uC704\uCE58\uC758 \uB370\uC774\uD130 \uC778\uB371\uC2A4\uB97C \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Cursor Values", "\uCEE4\uC11C \uC704\uCE58\uC758 \uB370\uC774\uD130 \uAC12\uC744 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["DeltaMaximumValue", "\uCEE4\uC11C \uAD6C\uAC04\uC758 \uCD5C\uB300\uAC12 \uCC28\uC774\uB97C \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["DeltaMinimumValue", "\uCEE4\uC11C \uAD6C\uAC04\uC758 \uCD5C\uC18C\uAC12 \uCC28\uC774\uB97C \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["ReverberationTime", "\uC794\uD5A5\uC2DC\uAC04(RT) \uAC12\uC744 \uCEE4\uC11C \uC815\uBCF4\uC5D0 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Maximum Value", "\uB370\uC774\uD130 \uCD5C\uB300\uAC12\uC744 \uCEE4\uC11C \uC815\uBCF4\uC5D0 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["MinimumValue", "\uB370\uC774\uD130 \uCD5C\uC18C\uAC12\uC744 \uCEE4\uC11C \uC815\uBCF4\uC5D0 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Cursor Active Mode", "\uCEE4\uC11C \uB3D9\uC791 \uBC29\uC2DD(Main/Delta/Harmonic)\uC744 \uACE0\uB985\uB2C8\uB2E4."],
+    ["CursorMode", "\uCEE4\uC11C \uBC29\uC2DD(Main/Delta/Harmonic)\uC744 \uACE0\uB985\uB2C8\uB2E4."],
+    ["AutoScale (InputRange)", "\uC785\uB825 \uBC94\uC704(InputRange)\uC5D0 \uB9DE\uCDB0 Y\uCD95 \uBC94\uC704\uB97C \uC7A1\uC2B5\uB2C8\uB2E4."],
+    ["AutoScale (Max)", "\uB370\uC774\uD130 \uCD5C\uB300\uAC12\uC5D0 \uB9DE\uCDB0 Y\uCD95 \uCD5C\uB300\uAC12\uC744 \uC7A1\uACE0 \uBC94\uC704\uB294 \uC720\uC9C0\uD569\uB2C8\uB2E4."],
+    ["AutoScale", "\uB370\uC774\uD130\uC5D0 \uB9DE\uCDB0 \uCD95 \uBC94\uC704\uB97C \uC790\uB3D9\uC73C\uB85C \uB2E4\uC2DC \uC7A1\uC2B5\uB2C8\uB2E4."],
+    ["DBReference", "dB \uBCC0\uD658\uC758 \uAE30\uC900\uAC12\uC785\uB2C8\uB2E4. \uC74C\uC555\uC740 \uBCF4\uD1B5 20uPa(0.00002Pa)\uB97C \uC501\uB2C8\uB2E4."],
+    ["DbReference", "dB \uBCC0\uD658\uC758 \uAE30\uC900\uAC12\uC785\uB2C8\uB2E4. \uC74C\uC555\uC740 \uBCF4\uD1B5 20uPa(0.00002Pa)\uB97C \uC501\uB2C8\uB2E4."],
+    ["Range", "\uCD95 \uD45C\uC2DC \uBC94\uC704\uC785\uB2C8\uB2E4. DB\uC5D0\uC11C\uB294 dB \uD3ED, Logarithmic\uC5D0\uC11C\uB294 decade \uC218\uC785\uB2C8\uB2E4."],
+    ["Maximum", "\uCD95\uC5D0 \uD45C\uC2DC\uD560 \uCD5C\uB300\uAC12\uC785\uB2C8\uB2E4."],
+    ["Minimum", "\uCD95\uC5D0 \uD45C\uC2DC\uD560 \uCD5C\uC18C\uAC12\uC785\uB2C8\uB2E4."],
+    ["Number Format", "\uCD95 \uC22B\uC790 \uD45C\uAE30 \uBC29\uC2DD(Engineering/Fixed/Scientific)\uC744 \uACE0\uB985\uB2C8\uB2E4."],
+    ["Precision", "\uCD95 \uC22B\uC790\uC758 \uC720\uD6A8 \uC790\uB9BF\uC218\uB97C \uACE0\uB985\uB2C8\uB2E4."],
+    ["Selection", "\uCD95 \uAC12\uC744 \uACF5\uCE6D\uAC12(Nominal)\uACFC \uC2E4\uC81C\uAC12(Actual) \uC911 \uBB34\uC5C7\uC73C\uB85C \uD45C\uC2DC\uD560\uC9C0 \uACE0\uB985\uB2C8\uB2E4."],
+    ["Linear", "\uCD95 \uC2A4\uCF00\uC77C\uC785\uB2C8\uB2E4. Linear\uB294 \uC120\uD615, Logarithmic\uC740 \uB85C\uADF8, DB\uB294 dB, CPB\uB294 \uC625\uD0C0\uBE0C \uBC34\uB4DC \uD45C\uC2DC\uC785\uB2C8\uB2E4."],
+    ["Scale", "\uCD95 \uC2A4\uCF00\uC77C\uC785\uB2C8\uB2E4. Linear\uB294 \uC120\uD615, Logarithmic\uC740 \uB85C\uADF8, DB\uB294 dB, CPB\uB294 \uC625\uD0C0\uBE0C \uBC34\uB4DC \uD45C\uC2DC\uC785\uB2C8\uB2E4."],
+    ["Coordinate", "\uBCF5\uC18C \uB370\uC774\uD130 \uD45C\uC2DC \uC88C\uD45C(Magnitude/Phase/Real/Imaginary/Nyquist)\uB97C \uACE0\uB985\uB2C8\uB2E4."],
+    ["Spectral Unit", "\uC2A4\uD399\uD2B8\uB7FC \uB2E8\uC704(PWR/RMS/PSD/RSD/ESD)\uB97C \uACE0\uB985\uB2C8\uB2E4."],
+    ["Acoustic Weighting", "\uC74C\uD5A5 \uAC00\uC911(A/B/C/D \uB4F1)\uC744 \uC801\uC6A9\uD569\uB2C8\uB2E4."],
+    ["jw Weighting", "jw \uAC00\uC911\uC73C\uB85C \uBCC0\uC704\u00B7\uC18D\uB3C4\u00B7\uAC00\uC18D\uB3C4 \uC0AC\uC774\uB97C \uBCC0\uD658\uD569\uB2C8\uB2E4."],
+    ["Graph Type", "\uADF8\uB798\uD504 \uD45C\uC2DC \uC885\uB958\uB97C \uACE0\uB985\uB2C8\uB2E4."],
+    ["GraphType", "\uC120\uD0DD\uD55C \uADF8\uB798\uD504 \uD56D\uBAA9\uC758 \uD45C\uC2DC \uC885\uB958\uB97C \uACE0\uB985\uB2C8\uB2E4."],
+    ["CompareMode", "\uBE44\uAD50\uC6A9 \uADF8\uB798\uD504\uB97C \uACB9\uCCD0 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Graph List", "\uADF8\uB798\uD504 \uD56D\uBAA9\uC744 \uACE0\uB985\uB2C8\uB2E4. \uCCB4\uD06C\uB97C \uB204\uB974\uBA74 \uD45C\uC2DC \uC5EC\uBD80\uAC00 \uBC14\uB00C\uB2C8\uB2E4."],
+    ["Plane List", "\uC124\uC815\uD560 \uD3C9\uBA74\uC744 \uACE0\uB985\uB2C8\uB2E4. \uCCB4\uD06C\uB97C \uB204\uB974\uBA74 \uD45C\uC2DC \uC5EC\uBD80\uAC00 \uBC14\uB00C\uB2C8\uB2E4."],
+    ["Function List", "\uD45C\uC2DC\uD560 \uD568\uC218\uB97C \uACE0\uB985\uB2C8\uB2E4. \uCCB4\uD06C\uB97C \uB204\uB974\uBA74 \uD45C\uC2DC \uC5EC\uBD80\uAC00 \uBC14\uB01D\uB2C8\uB2E4."],
+    ["ChartTitle Visible", "\uCC28\uD2B8 \uC81C\uBAA9\uC744 \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+    ["ChartSubTitle Visible", "\uCC28\uD2B8 \uBD80\uC81C\uBAA9\uC744 \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+    ["ChartSubTitle", "\uCC28\uD2B8 \uBD80\uC81C\uBAA9 \uBB38\uAD6C\uC785\uB2C8\uB2E4."],
+    ["ChartTitle", "\uCC28\uD2B8 \uC81C\uBAA9 \uBB38\uAD6C\uC785\uB2C8\uB2E4."],
+    ["Axis Info Font Size", "\uCD95 \uC815\uBCF4 \uAE00\uC790 \uD06C\uAE30\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Title Font Size", "\uCC28\uD2B8 \uC81C\uBAA9 \uAE00\uC790 \uD06C\uAE30\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["SubTitle Font Size", "\uCC28\uD2B8 \uBD80\uC81C\uBAA9 \uAE00\uC790 \uD06C\uAE30\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["ColorTable Color Number", "\uC0C9\uC0C1 \uB2E8\uACC4 \uAC1C\uC218\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["ColorTable Width", "\uCE7C\uB77C\uD14C\uC774\uBE14 \uB108\uBE44\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["ColorTable Visible", "\uC0C9\uC0C1 \uB2E8\uACC4 \uD45C(\uCE7C\uB77C\uD14C\uC774\uBE14)\uB97C \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+    ["Colortable Visible", "\uC0C9\uC0C1 \uB2E8\uACC4 \uD45C(\uCE7C\uB77C\uD14C\uC774\uBE14)\uB97C \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+    ["Color Number", "\uC0C9\uC0C1 \uB2E8\uACC4 \uAC1C\uC218\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Object Height", "3D \uADF8\uB798\uD504 \uBB3C\uCCB4\uC758 \uB192\uC774 \uBE44\uC728\uC744 \uC815\uD569\uB2C8\uB2E4."],
+    ["Image Size", "\uBCF5\uC0AC\u00B7\uC800\uC7A5\uD560 \uC774\uBBF8\uC9C0 \uD06C\uAE30\uC640 \uD615\uC2DD\uC744 \uC815\uD569\uB2C8\uB2E4."],
+    ["Bitmap File Resolution", "\uBE44\uD2B8\uB9F5 \uC800\uC7A5 \uD574\uC0C1\uB3C4(DPI)\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Bitmap", "\uC800\uC7A5 \uD30C\uC77C \uD615\uC2DD(Bitmap/Meta)\uC744 \uACE0\uB985\uB2C8\uB2E4."],
+    ["Copy", "\uADF8\uB798\uD504 \uC774\uBBF8\uC9C0\uB97C \uD074\uB9BD\uBCF4\uB4DC\uB85C \uBCF5\uC0AC\uD569\uB2C8\uB2E4."],
+    ["Print", "\uADF8\uB798\uD504\uB97C \uC778\uC1C4\uD569\uB2C8\uB2E4."],
+    ["Save", "\uADF8\uB798\uD504\uB97C \uC774\uBBF8\uC9C0 \uD30C\uC77C\uB85C \uC800\uC7A5\uD569\uB2C8\uB2E4."],
+    ["Axis Arrow Visible", "\uCD95 \uBC29\uD5A5 \uD654\uC0B4\uD45C\uB97C \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+    ["Transform Mode", "\uB9C8\uC6B0\uC2A4 \uC870\uC791 \uBC29\uC2DD(\uD68C\uC804\u00B7\uC774\uB3D9\u00B7\uD655\uB300\u00B7\uD53C\uD0B9)\uC744 \uACE0\uB985\uB2C8\uB2E4."],
+    ["Rotation", "\uB9C8\uC6B0\uC2A4 \uC870\uC791 \uBC29\uC2DD(\uD68C\uC804\u00B7\uC774\uB3D9\u00B7\uD655\uB300\u00B7\uD53C\uD0B9)\uC744 \uACE0\uB985\uB2C8\uB2E4."],
+    ["Memory save mode", "\uBA54\uBAA8\uB9AC \uC808\uC57D \uBAA8\uB4DC\uB85C \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["AxisConvert", "\uCD95 \uBCC0\uD658 \uD45C\uC2DC\uB97C \uCF1C\uAC70\uB098 \uB055\uB2C8\uB2E4."],
+    ["TopView Mode", "\uC704\uC5D0\uC11C \uB0B4\uB824\uB2E4\uBCF4\uB294 2D \uD615\uD0DC(TopView)\uB85C \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Sync YAxis Scale", "\uC5EC\uB7EC \uADF8\uB798\uD504\uC758 Y\uCD95 \uC2A4\uCF00\uC77C\uC744 \uB9DE\uCDA5\uB2C8\uB2E4."],
+    ["Sync Weighting", "\uC5EC\uB7EC \uADF8\uB798\uD504\uC758 \uAC00\uC911 \uC124\uC815\uC744 \uB9DE\uCDA5\uB2C8\uB2E4."],
+    ["Sync Graph", "\uC5EC\uB7EC \uADF8\uB798\uD504\uC758 \uC124\uC815\uC744 \uB9DE\uCDA5\uB2C8\uB2E4."],
+    ["Sync FillStyle", "\uC5EC\uB7EC \uADF8\uB798\uD504\uC758 \uCC44\uC6B0\uAE30 \uBC29\uC2DD\uC744 \uB9DE\uCDA5\uB2C8\uB2E4."],
+    ["BackStyle", "\uADF8\uB798\uD504 \uC601\uC5ED \uBC30\uACBD\uC744 \uD22C\uBA85/\uB2E8\uC0C9 \uC911 \uACE0\uB985\uB2C8\uB2E4."],
+    ["FillStyle", "\uADF8\uB798\uD504 \uC544\uB798 \uCC44\uC6B0\uAE30 \uBC29\uC2DD\uC744 \uACE0\uB985\uB2C8\uB2E4."],
+    ["LineStyle", "\uC120 \uC885\uB958(\uC2E4\uC120\u00B7\uC810\uC120 \uB4F1)\uB97C \uACE0\uB985\uB2C8\uB2E4."],
+    ["LineWidth", "\uC120 \uAD75\uAE30\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Legend", "\uBC94\uB840\uB97C \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+    ["GraphArea", "\uADF8\uB798\uD504 \uC601\uC5ED \uD45C\uC2DC \uBC29\uC2DD\uC744 \uC815\uD569\uB2C8\uB2E4."],
+    ["X - Grid", "X\uCD95 \uACA9\uC790\uC120\uC758 \uD45C\uC2DC\u00B7\uC885\uB958\u00B7\uAD75\uAE30\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Y - Grid", "Y\uCD95 \uACA9\uC790\uC120\uC758 \uD45C\uC2DC\u00B7\uC885\uB958\u00B7\uAD75\uAE30\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Gridline", "\uACA9\uC790\uC120 \uC885\uB958\u00B7\uAD75\uAE30\u00B7\uC0C9\uC0C1\uC744 \uC815\uD569\uB2C8\uB2E4."],
+    ["Light Position", "\uC870\uBA85 \uC704\uCE58(X/Y/Z)\uB97C \uC785\uB825\uD569\uB2C8\uB2E4."],
+    ["Light", "\uC870\uBA85 \uD6A8\uACFC\uB97C \uCF1C\uAC70\uB098 \uB055\uB2C8\uB2E4."],
+    ["Blending", "\uD22C\uBA85\uB3C4 \uBE14\uB80C\uB529\uC744 \uCF1C\uAC70\uB098 \uB055\uB2C8\uB2E4."],
+    ["Antialiasing", "\uAC00\uC7A5\uC790\uB9AC \uACC4\uB2E8 \uD604\uC0C1\uC744 \uC904\uC774\uB294 \uC548\uD2F0\uC5D0\uC77C\uB9AC\uC5B4\uC2F1\uC744 \uCF2D\uB2C8\uB2E4."],
+    ["Phong", "Phong \uC74C\uC601\uC744 \uCF1C\uAC70\uB098 \uB055\uB2C8\uB2E4."],
+    ["Color Shade", "\uC0C9\uC0C1 \uB2E8\uACC4 \uBC29\uC2DD\uC785\uB2C8\uB2E4. Flat\uC740 \uC774\uC0B0 \uBC34\uB4DC, Smooth\uB294 \uC5F0\uC18D \uADF8\uB77C\uB370\uC774\uC158\uC785\uB2C8\uB2E4."],
+    ["Smooth", "\uC0C9\uC0C1 \uB2E8\uACC4 \uBC29\uC2DD\uC785\uB2C8\uB2E4. Flat\uC740 \uC774\uC0B0 \uBC34\uB4DC, Smooth\uB294 \uC5F0\uC18D \uADF8\uB77C\uB370\uC774\uC158\uC785\uB2C8\uB2E4."],
+    ["Ambient", "\uC8FC\uBCC0\uAD11 \uC138\uAE30\uB97C \uC870\uC808\uD569\uB2C8\uB2E4."],
+    ["Diffuse", "\uD655\uC0B0\uAD11 \uC138\uAE30\uB97C \uC870\uC808\uD569\uB2C8\uB2E4."],
+    ["Alpha", "\uD22C\uBA85\uB3C4\uB97C \uC870\uC808\uD569\uB2C8\uB2E4. \uAC12\uC774 \uD074\uC218\uB85D \uBD88\uD22C\uBA85\uD569\uB2C8\uB2E4."],
+    ["Transparent", "\uD22C\uBA85 \uD45C\uC2DC\uC640 \uADF8 \uC815\uB3C4\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Texture", "\uD3C9\uBA74\uC5D0 \uD14D\uC2A4\uCC98 \uADF8\uB9BC\uC744 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Load Bitmap", "\uD3C9\uBA74\uC5D0 \uBD99\uC77C \uBE44\uD2B8\uB9F5 \uADF8\uB9BC\uC744 \uBD88\uB7EC\uC635\uB2C8\uB2E4."],
+    ["Adjust Plane", "\uD3C9\uBA74 \uADF8\uB9BC\uC744 \uB4A4\uC9D1\uAC70\uB098 \uD68C\uC804\uD569\uB2C8\uB2E4."],
+    ["Flip", "\uD3C9\uBA74 \uADF8\uB9BC\uC744 \uB4A4\uC9D1\uC2B5\uB2C8\uB2E4."],
+    ["Rotate", "\uD3C9\uBA74 \uADF8\uB9BC\uC744 90\uB3C4 \uD68C\uC804\uD569\uB2C8\uB2E4."],
+    ["AutoYZ", "Y/Z \uD3C9\uBA74 \uD06C\uAE30\uB97C \uC790\uB3D9\uC73C\uB85C \uB9DE\uCDA5\uB2C8\uB2E4."],
+    ["Default", "\uC120\uD0DD\uD55C \uD3C9\uBA74 \uC124\uC815\uC744 \uAE30\uBCF8\uAC12\uC73C\uB85C \uB418\uB3CC\uB9BD\uB2C8\uB2E4."],
+    ["Add Cursor", "\uCD94\uAC00 \uCEE4\uC11C\uC758 \uD45C\uC2DC\uC640 \uC120 \uC885\uB958\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["X - Cursor", "X \uCEE4\uC11C\uC758 \uD45C\uC2DC\uC640 \uC120 \uC885\uB958\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Y - Cursor", "Y \uCEE4\uC11C\uC758 \uD45C\uC2DC\uC640 \uC120 \uC885\uB958\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["X Cursor", "X \uCEE4\uC11C\uC758 \uD45C\uC2DC\uC640 \uC120 \uC885\uB958\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Z Cursor", "Z \uCEE4\uC11C\uC758 \uD45C\uC2DC\uC640 \uC120 \uC885\uB958\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Cursor Info", "\uCEE4\uC11C \uC815\uBCF4\uCC3D\uC744 \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+    ["Cursor", "\uCEE4\uC11C \uD45C\uC2DC\uC640 \uC120 \uC885\uB958\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Total", "\uC804\uCCB4 \uAC12(Total)\uC744 \uCEE4\uC11C \uC815\uBCF4\uC5D0 \uD45C\uC2DC\uD569\uB2C8\uB2E4."],
+    ["Add", "\uADF8\uB798\uD504 \uD56D\uBAA9\uC744 \uD558\uB098 \uCD94\uAC00\uD569\uB2C8\uB2E4."],
+    ["Delete", "\uC120\uD0DD\uD55C \uADF8\uB798\uD504 \uD56D\uBAA9\uC744 \uC0AD\uC81C\uD569\uB2C8\uB2E4."],
+    ["Width", "\uB108\uBE44\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Height", "\uB192\uC774\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Unit", "\uCD95 \uB2E8\uC704 \uBB38\uAD6C\uC640 \uD45C\uC2DC \uC5EC\uBD80\uB97C \uC815\uD569\uB2C8\uB2E4."],
+    ["Font Color", "\uAE00\uC790 \uC0C9\uC0C1\uC744 \uACE0\uB985\uB2C8\uB2E4. \uBC84\uD2BC\uC744 \uB204\uB974\uBA74 \uC0C9\uC0C1 \uC120\uD0DD\uCC3D\uC774 \uC5F4\uB9BD\uB2C8\uB2E4."],
+    ["Color", "\uC0C9\uC0C1\uC744 \uACE0\uB985\uB2C8\uB2E4. \uBC84\uD2BC\uC744 \uB204\uB974\uBA74 \uC0C9\uC0C1 \uC120\uD0DD\uCC3D\uC774 \uC5F4\uB9BD\uB2C8\uB2E4."],
+    ["Visible", "\uC774 \uD56D\uBAA9\uC744 \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
+  ];
+  function helpForLabel(label, page) {
+    if (label) {
+      const low = label.toLowerCase();
+      for (const [keyword, text] of HELP_ITEMS)
+        if (low.indexOf(keyword.toLowerCase()) >= 0)
+          return label + ": " + text;
+    }
+    return page + ": " + (HELP_PAGES[page] || "");
+  }
+  // Adds the round ! button to the panel header and the
+  // help area under the tabs. Opening shows the current
+  // page description; focus/click on a control switches
+  // to that item's description (row label based).
+  function attachHelp(panel, head, tabs, getPage) {
+    const btn = el("button", "ag3d-helpbtn", "!");
+    btn.type = "button";
+    btn.title = "Help";
+    btn.setAttribute("aria-expanded", "false");
+    head.insertBefore(btn, head.lastChild);
+    const box = el("div", "ag3d-help");
+    tabs.after(box);
+    let open = false;
+    const showPage = () => {
+      box.textContent = helpForLabel(null, getPage());
+    };
+    showPage();
+    btn.addEventListener("click", () => {
+      open = !open;
+      box.classList.toggle("on", open);
+      btn.setAttribute("aria-expanded", String(open));
+      if (open) showPage();
+    });
+    const onEvent = e => {
+      const t = e.target;
+      if (!t || !t.closest) return;
+      if (t.closest(".ag3d-helpbtn")
+          || t.closest(".ag3d-foot")) return;
+      if (t.closest(".ag3d-tabs")) { showPage(); return; }
+      if (t.closest(".ag3d-head")) return;
+      let label = "";
+      const row = t.closest(".ag3d-row, .ag3d-btns");
+      if (row) {
+        const lab = row.querySelector("label");
+        label = lab ? lab.textContent.trim() : "";
+        if (!label) {
+          const b = row.querySelector("button");
+          if (b) label = b.textContent.trim();
+        }
+        if (!label && row.previousElementSibling)
+          label = row.previousElementSibling
+            .textContent.trim();
+      }
+      if (!label && t.closest(".ag3d-colorbtn"))
+        label = t.closest(".ag3d-colorbtn")
+          .textContent.trim();
+      if (!label && t.closest(".ag3d-list"))
+        label = getPage() === "Graph3D" ? "Graph List"
+          : getPage() === "Plane" ? "Plane List"
+          : "Function List";
+      if (!label) {
+        const group = t.closest(".ag3d-group");
+        const legend = group
+          ? group.querySelector("legend") : null;
+        if (legend) label = legend.textContent.trim();
+      }
+      if (!label && t.title) label = t.title;
+      if (!label && t.textContent)
+        label = t.textContent.trim().slice(0, 64);
+      // Title text field under its Visible check row.
+      if ((t.type === "text" || t.type === "number")
+          && / Visible$/.test(label))
+        label = label.replace(/ Visible$/, "");
+      box.textContent = helpForLabel(label, getPage());
+    };
+    panel.addEventListener("focusin", onEvent);
+    panel.addEventListener("click", onEvent);
+    return { pageChanged: () => { if (open) showPage(); } };
+  }
   function selectRow(label, options, value, onChange) {
     const row = el("div", "ag3d-row");
     if (label) row.appendChild(el("label", null, label));
@@ -6178,41 +6403,57 @@
       const style = el("style");
       style.id = "ag3d-style";
       style.textContent =
-        ".ag3d-btn{position:fixed;top:8px;right:8px;z-index:20;padding:4px 10px;font:12px 'Segoe UI',sans-serif;background:#fff;border:1px solid #999;border-radius:3px;cursor:pointer;opacity:.9}"
-        + ".ag3d-panel{position:fixed;top:8px;right:8px;z-index:21;width:444px;max-width:calc(100% - 16px);max-height:calc(100% - 16px);overflow:auto;background:#f0f0f0;border:1px solid #888;border-radius:4px;box-shadow:0 4px 18px rgba(0,0,0,.25);font:11px 'Segoe UI',sans-serif;color:#222;display:none}"
-        + ".ag3d-head{display:flex;justify-content:space-between;align-items:center;padding:5px 10px;font-weight:600;border-bottom:1px solid #ccc}"
-        + ".ag3d-head button{border:none;background:none;font-size:16px;cursor:pointer}"
-        + ".ag3d-tabs{padding:4px 4px 0;border-bottom:1px solid #ccc}"
-        + ".ag3d-tabrow{display:flex;gap:2px}"
-        + ".ag3d-tabrow button{flex:1 1 0;padding:3px 2px;border:1px solid #ccc;border-bottom:none;background:#e4e4e4;cursor:pointer;font:12px 'Segoe UI',sans-serif;white-space:nowrap}"
-        + ".ag3d-tabrow button.on{background:#fff;font-weight:600}"
-        + ".ag3d-page{padding:8px;display:none;background:#f0f0f0;min-height:300px}"
+        ".ag3d-btn{position:fixed;top:8px;right:8px;z-index:20;padding:5px 12px;font:12px 'Segoe UI',sans-serif;color:#0F6CBD;background:#fff;border:1px solid #D6DEE8;border-radius:6px;cursor:pointer;box-shadow:0 2px 8px rgba(27,27,27,.12);opacity:.95}"
+        + ".ag3d-btn:hover{background:#EFF6FC}"
+        + ".ag3d-panel{position:fixed;top:8px;right:8px;z-index:21;width:444px;max-width:calc(100% - 16px);max-height:calc(100% - 16px);overflow:auto;background:#F7F9FC;border:1px solid #D6DEE8;border-radius:8px;box-shadow:0 8px 28px rgba(27,27,27,.22);font:11px 'Segoe UI',sans-serif;color:#1B1B1B;display:none}"
+        + ".ag3d-head{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#fff;border-bottom:1px solid #D6DEE8}"
+        + ".ag3d-head>span{flex:1;font-size:12px;font-weight:600;color:#0F6CBD}"
+        + ".ag3d-head button{border:none;background:none;font-size:16px;line-height:1;color:#5A6B7C;cursor:pointer;padding:2px}"
+        + ".ag3d-head button:hover{color:#0F6CBD}"
+        + ".ag3d-head .ag3d-helpbtn{flex:none;width:20px;height:20px;border-radius:50%;background:#0F6CBD;color:#fff;font-size:13px;font-weight:700;padding:0}"
+        + ".ag3d-head .ag3d-helpbtn:hover{background:#0B5594;color:#fff}"
+        + ".ag3d-help{display:none;margin:8px 8px 0;padding:8px 10px;background:#EFF6FC;border:1px solid #D6DEE8;border-radius:8px;color:#1B1B1B;line-height:1.5}"
+        + ".ag3d-help.on{display:block}"
+        + ".ag3d-tabs{padding:6px 8px 0;background:#F7F9FC}"
+        + ".ag3d-tabrow{display:flex;gap:3px;margin-bottom:3px}"
+        + ".ag3d-tabrow button{flex:1 1 0;padding:4px 2px;border:1px solid #D6DEE8;border-radius:6px;background:#EEF3F8;color:#5A6B7C;cursor:pointer;font:12px 'Segoe UI',sans-serif;white-space:nowrap}"
+        + ".ag3d-tabrow button:hover{color:#0F6CBD;background:#EFF6FC}"
+        + ".ag3d-tabrow button.on{background:#fff;color:#0F6CBD;font-weight:600;box-shadow:inset 0 2px 0 #0F6CBD}"
+        + ".ag3d-page{padding:10px;display:none;background:#fff;border-top:1px solid #D6DEE8;min-height:300px}"
         + ".ag3d-page.on{display:grid;grid-template-columns:1fr 1fr;gap:0 14px;align-content:start}"
         + ".ag3d-col{display:flex;flex-direction:column;gap:5px;min-width:0}"
         + ".ag3d-row{display:flex;align-items:center;gap:6px;margin:0;min-height:22px}"
-        + ".ag3d-row>label{flex:0 0 92px}"
+        + ".ag3d-row>label{flex:0 0 92px;color:#1B1B1B}"
         + ".ag3d-check>label{flex:1 1 auto}"
         + ".ag3d-above{flex-direction:column;align-items:stretch;gap:2px}"
         + ".ag3d-above>label{flex:none}"
-        + ".ag3d-row select,.ag3d-row input[type=text],.ag3d-row input[type=number]{flex:1;min-width:0;padding:2px 4px;font:11px 'Segoe UI',sans-serif}"
-        + ".ag3d-row input[type=range]{flex:1;min-width:0}"
+        + ".ag3d-row select,.ag3d-row input[type=text],.ag3d-row input[type=number]{flex:1;min-width:0;padding:3px 6px;font:11px 'Segoe UI',sans-serif;color:#1B1B1B;background:#fff;border:1px solid #D6DEE8;border-radius:6px}"
+        + ".ag3d-row select:focus,.ag3d-row input[type=text]:focus,.ag3d-row input[type=number]:focus{outline:none;border-color:#0F6CBD;box-shadow:0 0 0 2px rgba(15,108,189,.18)}"
+        + ".ag3d-row input[type=checkbox],.ag3d-row input[type=radio],.ag3d-list input[type=checkbox]{accent-color:#0F6CBD}"
+        + ".ag3d-row input[type=range]{flex:1;min-width:0;accent-color:#0F6CBD}"
         + ".ag3d-row2{display:flex;gap:8px}"
         + ".ag3d-row2>*{flex:1;min-width:0}"
-        + ".ag3d-note{font-size:11px;color:#555;line-height:1.45;margin:8px 0 0}"
-        + ".ag3d-list{border:1px solid #bbb;background:#fff;padding:6px;margin:0;height:168px;overflow:auto}"
+        + ".ag3d-note{font-size:11px;color:#5A6B7C;line-height:1.45;margin:8px 0 0}"
+        + ".ag3d-section{font-weight:600;color:#0F6CBD;margin:2px 0 0}"
+        + ".ag3d-list{border:1px solid #D6DEE8;border-radius:8px;background:#fff;padding:6px;margin:0;height:168px;overflow:auto}"
         + ".ag3d-list.tall{height:196px}"
-        + ".ag3d-list div{padding:3px 4px;cursor:pointer;white-space:normal;word-break:break-word}"
-        + ".ag3d-list div.on{background:#cce8ff}"
+        + ".ag3d-list div{padding:3px 4px;border-radius:4px;cursor:pointer;white-space:normal;word-break:break-word}"
+        + ".ag3d-list div.on{background:#E5F1FB}"
         + ".ag3d-btns{display:flex;gap:8px;margin:0;flex-wrap:wrap}"
-        + ".ag3d-btns button{flex:1;padding:5px 8px;font:12px 'Segoe UI',sans-serif;cursor:pointer;white-space:nowrap}"
-        + ".ag3d-group{border:1px solid #ccc;padding:8px;margin:0;display:flex;flex-direction:column;gap:5px}"
-        + ".ag3d-group legend{font-size:12px;padding:0 4px}"
-        + ".ag3d-colorbtn{width:100%;height:26px;border:1px solid #888;cursor:pointer;font:12px 'Segoe UI',sans-serif}"
-        + ".ag3d-swatch{flex:0 0 44px;height:24px;border:1px solid #888;cursor:pointer;padding:0}"
-        + ".ag3d-foot{display:flex;justify-content:flex-end;gap:8px;padding:8px 10px;border-top:1px solid #ccc}"
-        + ".ag3d-foot button{width:82px;padding:5px 0;font:12px 'Segoe UI',sans-serif;cursor:pointer}"
-        + ".ag3d-foot button:disabled{color:#999;cursor:default}"
-        + ".ag3d-file{font-size:11px;color:#444;word-break:break-all}";
+        + ".ag3d-btns button{flex:1;padding:5px 8px;font:12px 'Segoe UI',sans-serif;color:#1B1B1B;background:#fff;border:1px solid #D6DEE8;border-radius:6px;cursor:pointer;white-space:nowrap}"
+        + ".ag3d-btns button:hover:not(:disabled){background:#EFF6FC;border-color:#0F6CBD;color:#0F6CBD}"
+        + ".ag3d-group{border:1px solid #D6DEE8;border-radius:8px;padding:8px;margin:0;display:flex;flex-direction:column;gap:5px;background:#fff}"
+        + ".ag3d-group legend{font-size:12px;font-weight:600;color:#0F6CBD;padding:0 4px}"
+        + ".ag3d-colorbtn{width:100%;height:26px;border:1px solid #D6DEE8;border-radius:6px;cursor:pointer;font:12px 'Segoe UI',sans-serif}"
+        + ".ag3d-colorbtn:focus{outline:none;border-color:#0F6CBD;box-shadow:0 0 0 2px rgba(15,108,189,.25)}"
+        + ".ag3d-swatch{flex:0 0 44px;height:24px;border:1px solid #D6DEE8;border-radius:6px;cursor:pointer;padding:0}"
+        + ".ag3d-foot{display:flex;justify-content:flex-end;gap:8px;padding:8px 10px;background:#F7F9FC;border-top:1px solid #D6DEE8}"
+        + ".ag3d-foot button{width:82px;padding:5px 0;font:12px 'Segoe UI',sans-serif;color:#1B1B1B;background:#fff;border:1px solid #D6DEE8;border-radius:6px;cursor:pointer}"
+        + ".ag3d-foot button:hover:not(:disabled){background:#EFF6FC;border-color:#0F6CBD;color:#0F6CBD}"
+        + ".ag3d-foot button:first-child{background:#0F6CBD;border-color:#0F6CBD;color:#fff;font-weight:600}"
+        + ".ag3d-foot button:first-child:hover:not(:disabled){background:#0B5594;color:#fff}"
+        + ".ag3d-foot button:disabled{color:#5A6B7C;cursor:default;opacity:.55}"
+        + ".ag3d-file{font-size:11px;color:#5A6B7C;word-break:break-all}";
       document.head.appendChild(style);
       const btn = el("button", "ag3d-btn", "Properties");
       btn.type = "button"; btn.id = "ag3dPropsBtn";
@@ -6231,7 +6472,7 @@
     panelEl.style.display = "none";
     const head = el("div", "ag3d-head");
     head.appendChild(el("span", null, "ActiveGL3D Property Page"));
-    const closeBtn = el("button", null, "×");
+    const closeBtn = el("button", null, "\u00D7");
     closeBtn.type = "button"; closeBtn.title = "Close";
     head.appendChild(closeBtn);
     panelEl.appendChild(head);
@@ -6255,13 +6496,17 @@
     for (const name of PAGE_NAMES)
       pages[name] = el("div", "ag3d-page");
     panelEl.appendChild(tabs);
+    let helpApi = null;
     function showPage(name) {
       sheetState.page = name;
       for (const k in pages) {
         pages[k].classList.toggle("on", k === name);
         tabBtns[k].classList.toggle("on", k === name);
       }
+      if (helpApi) helpApi.pageChanged();
     }
+    helpApi = attachHelp(panelEl, head, tabs,
+                         () => sheetState.page);
     const opts = list => list.map(v => ({ value: v, label: v }));
     const col = page => {
       const c = el("div", "ag3d-col");
@@ -6409,7 +6654,8 @@
     fnItem.appendChild(fnCheck);
     fnItem.appendChild(document.createTextNode(" " + props.functionName));
     fnList.appendChild(fnItem);
-    fnLeft.appendChild(el("div", null, "Function List"));
+    fnLeft.appendChild(el("div", "ag3d-section",
+      "Function List"));
     fnLeft.appendChild(fnList);
     fnLeft.appendChild(checkRow("CompareMode", props.compareMode,
       v => { props.compareMode = v; }));
@@ -6847,7 +7093,8 @@
       [["Load Bitmap", () => fileInp.click()]]));
     pRight.appendChild(el("div", "ag3d-file",
       "Texture File: " + (pl.textureName || "(none)")));
-    pRight.appendChild(el("div", null, "Adjust Plane"));
+    pRight.appendChild(el("div", "ag3d-section",
+      "Adjust Plane"));
     pRight.appendChild(row2(
       buttonRow([["Flip horizontal", () => { pl.flipH = !pl.flipH; }]]),
       buttonRow([["Flip vertical", () => { pl.flipV = !pl.flipV; }]])));
@@ -6984,7 +7231,8 @@
     const markDirty = e => {
       if (e.target.closest(".ag3d-foot")
           || e.target.closest(".ag3d-tabs")
-          || e.target.closest(".ag3d-head")) return;
+          || e.target.closest(".ag3d-head")
+          || e.target.closest(".ag3d-help")) return;
       if (!sheetState.dirty) {
         sheetState.dirty = true;
         updateApply();
@@ -7184,7 +7432,7 @@
     }, { passive: false });
     canvas.tabIndex = 0;
     canvas.addEventListener("keydown", e => {
-      const step = e.shiftKey ? 10 : 1;
+      const step = (e.shiftKey || e.ctrlKey) ? 10 : 1;
       if (e.code === "Space") {
         e.preventDefault();
         if (!paused) { paused = true; pauseStart = performance.now(); }
