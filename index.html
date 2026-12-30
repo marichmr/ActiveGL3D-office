@@ -10,16 +10,14 @@
   * { box-sizing: border-box; }
   body { margin:0; font-family:"Segoe UI", "Malgun Gothic", sans-serif;
     color:#1B1B1B; background:#F7F9FC; }
-  header { background:#0B2C4A; color:#fff; padding:28px 20px 22px; }
+  header { background:#0B2C4A; color:#fff; padding:16px 20px 14px; }
   .wrap { max-width:1180px; margin:0 auto; padding:0 20px; }
   header .wrap { display:flex; gap:18px; align-items:center; }
-  header img { width:64px; height:64px; border-radius:12px; background:#fff; }
-  h1 { margin:0; font-size:30px; line-height:1.2; }
+  header img { width:48px; height:48px; border-radius:12px; background:#fff; }
+  h1 { margin:0; font-size:24px; line-height:1.2; }
   header p { margin:6px 0 0; color:#C9DDF2; font-size:15px; }
-  .tabsBar { position:sticky; top:0; z-index:30;
-    background:#F7F9FC; padding:14px 0 12px;
-    border-bottom:2px solid #0F6CBD; }
-  .tabsLabel { font-size:15px; font-weight:700; color:#0B2C4A;
+  .tabsBar { flex:none; background:#0B2C4A; padding:10px 12px 12px; }
+  .tabsLabel { font-size:15px; font-weight:700; color:#fff;
     margin:0 0 8px; }
   .tabs { display:flex; flex-wrap:wrap; gap:10px; margin:0; }
   .tabs button { padding:12px 20px; font-size:16px; font-weight:600;
@@ -31,7 +29,7 @@
   #demoCard { position:relative; background:#fff; border:1px solid #D6DEE8;
     border-radius:12px; box-shadow:0 8px 28px rgba(27,27,27,.10);
     height:640px; display:flex; flex-direction:column; overflow:hidden; }
-  #ag3dPropsBtn { position:absolute !important; top:8px; }
+  #ag3dPropsBtn { position:absolute !important; top:98px; }
   #title { padding:8px 120px 2px 12px; font-size:15px; font-weight:600; }
   #subtitle { padding:0 12px 4px; font-size:12px; color:#444; }
   #graphRow { display:flex; flex-direction:row; flex:1 1 auto;
@@ -83,8 +81,9 @@
 </header>
 
 <main class="wrap">
+  <div id="demoCard">
   <div class="tabsBar">
-    <p class="tabsLabel">Select demo graph / 그래프 선택 (4)</p>
+    <p class="tabsLabel">Select demo graph / 그래프 선택 (4) - Demo v3</p>
     <div class="tabs" role="tablist" aria-label="Demo graphs">
       <button type="button" data-demo="waterfall" class="on">1. 3D Waterfall</button>
       <button type="button" data-demo="autospectrum">2. 2D Autospectrum</button>
@@ -93,7 +92,6 @@
     </div>
   </div>
 
-  <div id="demoCard">
     <div id="graphRow">
       <div id="graphCol">
         <div id="title">Autospectrum Waterfall (Run-up)</div>
@@ -172,6 +170,6 @@
 </footer>
 
 <script src="src/graph.js?v=39"></script>
-<script src="demo.js?v=2"></script>
+<script src="demo.js?v=3"></script>
 </body>
 </html>
