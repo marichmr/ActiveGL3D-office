@@ -1,4 +1,5 @@
-// ActiveGL3D Office add-in v40: WebGL2 demo renderer with
+// ActiveGL3D Office add-in v41: WebGL2 demo renderer with
+// v41: XAxis conversion guard/unit fix
 // v40: XAxis NONE/Freq2Order/Order2Freq conversion
 // (DLL v35 parity, original put_XAxisViewMode).
 // v39: modernized 2D/3D property panels (white pages,
@@ -512,12 +513,29 @@
   // the mode and range unchanged (original DataKind
   // guard: no Freq2Order on order data, no Order2Freq
   // on FFT data, neither on a position grid).
-  const xData = { min: 0, max: X_MAX, unit: "Hz" };
+  const xData = { min: 0, max: X_MAX, unit: "Hz",
+    dataKind: "FFT" };
   const zData = { min: Z_MIN, max: Z_MAX };
-  const xViewSaved = { valid: false, min: 0, max: 0 };
+  const xViewSaved = { valid: false, min: 0, max: 0,
+    unit: "" };
   function xViewApplicable(mode) {
-    if (mode === "Freq2Order") return xData.unit === "Hz";
-    if (mode === "Order2Freq") return xData.unit === "Order";
+    // Original DataKind guard wins over unit text (the
+    // axis unit shows Hz after Order2Freq, so keying on
+    // it made NONE look inapplicable). Unit is only the
+    // fallback when no kind was supplied.
+    const unit = String(xData.unit || "")
+      .replace(/[\s\[\]()]/g, "").toLowerCase();
+    const kind = String(xData.dataKind || "");
+    if (mode === "Freq2Order") {
+      if (kind === "FFT" || kind === "CPB") return true;
+      if (kind === "Order") return false;
+      return unit === "hz";
+    }
+    if (mode === "Order2Freq") {
+      if (kind === "Order") return true;
+      if (kind === "FFT") return false;
+      return unit === "order";
+    }
     return false;
   }
   function xViewMode() {
@@ -544,7 +562,10 @@
     if (old === "NONE") {
       xViewSaved.min = props.xAxis.min;
       xViewSaved.max = props.xAxis.max;
+      xViewSaved.unit = props.xAxis.unit;
       xViewSaved.valid = true;
+      props.xAxis.unit = mode === "Freq2Order"
+        ? "Order" : "Hz";
       const zref = mode === "Freq2Order" ? zmin
         : props.zAxis.max;
       props.xAxis.min = xViewConvert(mode, props.xAxis.min, zref);
@@ -561,7 +582,10 @@
         props.xAxis.min = xViewConvert(inv, props.xAxis.min, zref);
         props.xAxis.max = xViewConvert(inv, props.xAxis.max, zref);
       }
+      if (xViewSaved.unit)
+        props.xAxis.unit = xViewSaved.unit;
       xViewSaved.valid = false;
+      xViewSaved.unit = "";
     }
     props.xAxisViewMode = mode;
     return mode;
@@ -2915,6 +2939,7 @@
     // fresh data range like the DLL set_function path.
     xData.min = props.xAxis.min; xData.max = props.xAxis.max;
     xData.unit = props.xAxis.unit || "";
+    xData.dataKind = String(data.dataKind || "");
     zData.min = props.zAxis.min; zData.max = props.zAxis.max;
     xViewSaved.valid = false;
     props.xAxisViewMode = "NONE";
@@ -7579,6 +7604,7 @@
         // 1000..4000 RPM) so the converted-view mapping
         // and axis labels follow the demo again.
         xData.min = 0; xData.max = X_MAX; xData.unit = "Hz";
+        xData.dataKind = "FFT";
         zData.min = Z_MIN; zData.max = Z_MAX;
         xViewSaved.valid = false;
         props.xAxisViewMode = "NONE";
