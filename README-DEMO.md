@@ -1,4 +1,4 @@
-# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v4
+# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v5
 
 Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모입니다.
 웹 전용 그래프를 새로 만들지 않았습니다. Excel·PowerPoint·Word 안에서
@@ -6,7 +6,7 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 
 ## 구성
 
-- `index.html` — 홍보 데모 페이지 (3D Waterfall / 2D Autospectrum /
+- `index.html` — 홍보 데모 페이지 (3D Contour Surface / 2D Autospectrum /
   Order Tracking / CPB 1/3 Octave 탭)
 - `demo.js` — 데모 데이터 생성 (런업 시뮬레이션 데이터)
 - `src/graph.js` — Office 추가 기능 v39 그래프 렌더러 (변경 없음)
@@ -72,7 +72,7 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 
 `samples/` 폴더에 탭별 샘플 파일이 들어 있습니다.
 
-- `samples/waterfall.json` — 1. 3D Waterfall
+- `samples/waterfall.json` — 1. 3D Contour Surface
 - `samples/autospectrum.json` — 2. 2D Autospectrum
 - `samples/order.json` — 3. Order Tracking
 - `samples/cpb.json` — 4. CPB 1/3 Octave
@@ -147,3 +147,12 @@ GitHub 저장소에 다시 올리면 그 그래프가 교체됩니다.
    `SAMPLE_FILES`에 `samples/time.json` 경로를 등록합니다.
 3. `samples/time.json`을 넣으면 그 파일이, 없으면
    데이터 함수 결과가 표시됩니다.
+
+
+## v5 변경
+
+- 첫 번째 탭 이름을 '3D Waterfall'에서 '3D Contour Surface'로
+  바꿨습니다. 샘플 파일 이름(`samples/waterfall.json`)과 데이터는
+  그대로입니다.
+- 게시 후에는 Ctrl+F5로 새로고침하고, 탭 띠에 'Demo v5'가
+  보이는지 확인하세요.
