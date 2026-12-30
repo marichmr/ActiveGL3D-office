@@ -1,12 +1,6 @@
-// ActiveGL3D Office add-in v39: WebGL2 demo renderer with
-// Web demo v6: 2D overlay positioned relative to its
-// containing block (a centered card no longer shifts
-// the graph right/down and clips it on maximize/zoom),
-// opt-in window.ActiveGLFill2d fill instead of the
-// report-aspect letterbox, and showWaveDemo() for the
-// live rippling contour surface. The add-in pages set
-// neither flag nor call, so their behavior is unchanged
-// apart from the overlay offset bugfix.
+// ActiveGL3D Office add-in v40: WebGL2 demo renderer with
+// v40: XAxis NONE/Freq2Order/Order2Freq conversion
+// (DLL v35 parity, original put_XAxisViewMode).
 // v39: modernized 2D/3D property panels (white pages,
 // #0F6CBD accent, rounded corners) with a ! help button
 // that explains the current page and the focused item.
@@ -506,6 +500,105 @@
   let plainSurfaceActive = false;
   let functionLinMin = 0, functionLinMax = 1;
   const axisTex = [null, null, null]; // {tex, key} for X, Y, Z
+  // XAxisViewMode (NONE / Freq2Order / Order2Freq), DLL
+  // parity: props.xAxis.min/max are display values (Order
+  // under Freq2Order, Hz under Order2Freq); the data
+  // interval and the pre-conversion range are kept here
+  // so NONE restores the range exactly, as the original
+  // CGraphArea::put_XAxisViewMode kept dMAX/dMIN.
+  // Freq2Order: order = Hz * 60 / RPM (X data in Hz);
+  // Order2Freq: Hz = order * RPM / 60 (X data in Order).
+  // A mode that does not apply to the data unit leaves
+  // the mode and range unchanged (original DataKind
+  // guard: no Freq2Order on order data, no Order2Freq
+  // on FFT data, neither on a position grid).
+  const xData = { min: 0, max: X_MAX, unit: "Hz" };
+  const zData = { min: Z_MIN, max: Z_MAX };
+  const xViewSaved = { valid: false, min: 0, max: 0 };
+  function xViewApplicable(mode) {
+    if (mode === "Freq2Order") return xData.unit === "Hz";
+    if (mode === "Order2Freq") return xData.unit === "Order";
+    return false;
+  }
+  function xViewMode() {
+    const mode = props.xAxisViewMode;
+    return (mode === "Freq2Order" || mode === "Order2Freq")
+      && xViewApplicable(mode) ? mode : "NONE";
+  }
+  function xViewConvert(mode, x, rpm) {
+    if (mode === "Freq2Order") return rpm !== 0 ? x * 60 / rpm : x;
+    if (mode === "Order2Freq") return x * rpm / 60;
+    return x;
+  }
+  function xViewUnit() {
+    const mode = xViewMode();
+    return mode === "Freq2Order" ? "Order"
+      : mode === "Order2Freq" ? "Hz" : props.xAxis.unit;
+  }
+  function setXAxisViewMode(mode) {
+    const old = xViewMode();
+    if (mode !== "NONE" && !xViewApplicable(mode)) return old;
+    if (mode === old) { props.xAxisViewMode = mode; return mode; }
+    const zmin = props.zAxis.min > 0 ? props.zAxis.min
+      : (zData.min > 0 ? zData.min : props.zAxis.max);
+    if (old === "NONE") {
+      xViewSaved.min = props.xAxis.min;
+      xViewSaved.max = props.xAxis.max;
+      xViewSaved.valid = true;
+      const zref = mode === "Freq2Order" ? zmin
+        : props.zAxis.max;
+      props.xAxis.min = xViewConvert(mode, props.xAxis.min, zref);
+      props.xAxis.max = xViewConvert(mode, props.xAxis.max, zref);
+    } else if (mode === "NONE") {
+      if (xViewSaved.valid) {
+        props.xAxis.min = xViewSaved.min;
+        props.xAxis.max = xViewSaved.max;
+      } else {
+        const zref = old === "Freq2Order" ? zmin
+          : props.zAxis.max;
+        const inv = old === "Freq2Order" ? "Order2Freq"
+          : "Freq2Order";
+        props.xAxis.min = xViewConvert(inv, props.xAxis.min, zref);
+        props.xAxis.max = xViewConvert(inv, props.xAxis.max, zref);
+      }
+      xViewSaved.valid = false;
+    }
+    props.xAxisViewMode = mode;
+    return mode;
+  }
+  // Data value at grid column/row and its display value
+  // under the converted view (row RPM).
+  function xDataAt(i) {
+    return xData.min + i / Math.max(1, NX - 1)
+      * (xData.max - xData.min);
+  }
+  function zDataAt(j) {
+    return zData.min + j / Math.max(1, NZ - 1)
+      * (zData.max - zData.min);
+  }
+  function xDisplayAt(i, j) {
+    return xViewConvert(xViewMode(), xDataAt(i), zDataAt(j));
+  }
+  function axisFraction(scale, lo, hi, v) {
+    if (!(hi > lo)) return 0;
+    let f;
+    if ((scale === "Logarithmic" || scale === "CPB")
+        && lo > 0 && v > 0)
+      f = Math.log(v / lo) / Math.log(hi / lo);
+    else
+      f = (v - lo) / (hi - lo);
+    return Math.max(0, Math.min(1, f));
+  }
+  function xVertexPos(i, j) {
+    // Vertex X follows the axis scale mapping over the
+    // display range (DLL build_surface_vertices), with
+    // the per-row RPM conversion; in NONE with the data
+    // range shown this is the plain index fraction.
+    const lo = props.xAxis.min, hi = props.xAxis.max;
+    if (!(hi > lo)) return i / (NX - 1) - 0.5;
+    return axisFraction(props.xAxis.scale, lo, hi,
+                        xDisplayAt(i, j)) - 0.5;
+  }
 
   // ---- Function conversion (original AvissFunctionEx) -------
   // CPB acoustic weighting tables, copied value for value from
@@ -968,7 +1061,9 @@
   // min(-0.5) -> max(+0.5), so the frequency orientation
   // is azimuth -90 / elevation -90 here (DLL: 90/90).
   function topFreqVertical() {
-    return props.topViewMode && props.xAxis.unit === "Hz";
+    return props.topViewMode
+      && (props.xAxis.unit === "Hz"
+          || xViewMode() === "Order2Freq");
   }
   function topViewAngles() {
     return topFreqVertical()
@@ -1225,8 +1320,8 @@
     };
     const defs = [
       { axis: 0, name: "X", cfg: props.xAxis,
-        title: props.topViewMode ? "[" + props.xAxis.unit + "]"
-          : "XAxis[" + props.xAxis.unit + "]",
+        title: props.topViewMode ? "[" + xViewUnit() + "]"
+          : "XAxis[" + xViewUnit() + "]",
         ticks: tickGen(props.xAxis, 0),
         min: props.xAxis.min, max: props.xAxis.max },
       { axis: 1, name: "Y", cfg: props.yAxis, title: yInfo.title,
@@ -1537,9 +1632,14 @@
       yFraction(heights[Math.max(0, Math.min(NZ - 1, j)) * NX
         + Math.max(0, Math.min(NX - 1, i))]);
     eyeNormals = new Float32Array(NX * NZ * 3);
-    const dx = 1 / (NX - 1), dz = 1 / (NZ - 1);
+    const dz = 1 / (NZ - 1);
     for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
-      const gx = (yAt(i + 1, j) - yAt(i - 1, j)) / (2 * dx);
+      // X spacing follows the converted vertex positions
+      // (per-row RPM), not the uniform index step.
+      const xw = xVertexPos(Math.max(0, i - 1), j);
+      const xe = xVertexPos(Math.min(NX - 1, i + 1), j);
+      const gx = (yAt(i + 1, j) - yAt(i - 1, j))
+        / Math.max(1e-9, xe - xw);
       const gz = (yAt(i, j + 1) - yAt(i, j - 1)) / (2 * dz);
       let nx = -gx, ny = 1, nz = -gz;
       const l = Math.hypot(nx, ny, nz) || 1;
@@ -1608,7 +1708,7 @@
     return rgb;
   }
   function vertex(i, j) {
-    const x = i / (NX - 1) - 0.5, z = j / (NZ - 1) - 0.5;
+    const x = xVertexPos(i, j), z = j / (NZ - 1) - 0.5;
     const h = heights[j * NX + i];
     // DLL build_surface_vertices: y = (v - zmid) / zrange
     // * 0.5, i.e. the frame min/max fill [-0.25, 0.25].
@@ -2421,12 +2521,11 @@
       || (props.autoCursorView && cursor)) && anyItem;
     const blocks = [];
     if (visible) {
-      const xAt = i => props.xAxis.min
-        + i / Math.max(1, NX - 1)
-          * (props.xAxis.max - props.xAxis.min);
-      const zAt = j => props.zAxis.min
-        + j / Math.max(1, NZ - 1)
-          * (props.zAxis.max - props.zAxis.min);
+      // Cursor X is the display value at the cursor row
+      // (converted with that row's RPM); in NONE it is
+      // the data value, as before.
+      const xAt = (i, j) => xDisplayAt(i, j == null ? 0 : j);
+      const zAt = j => zDataAt(j);
       const yUnit = props.yAxis.scale === "DB"
           && props.dbReference > 0
         ? "dB/" + formatRef(props.dbReference)
@@ -2434,7 +2533,7 @@
       const yLine = v => "Y = " + formatValue(v)
         + (yUnit ? " " + yUnit : "");
       const xLine = v => "X = " + formatValue(v)
-        + (props.xAxis.unit ? " " + props.xAxis.unit : "");
+        + (xViewUnit() ? " " + xViewUnit() : "");
       const zLine = v => "Z = " + formatValue(v)
         + (props.zAxis.unit ? " " + props.zAxis.unit : "");
       let mx = -Infinity, mn = Infinity;
@@ -2450,7 +2549,7 @@
         ? heights[cursor.j * NX + cursor.i] : NaN;
       if (ci.values || props.viewAllData)
         blocks.push({ head: "Cursor Values", lines: cursor
-          ? [yLine(cur), xLine(xAt(cursor.i)),
+          ? [yLine(cur), xLine(xAt(cursor.i, cursor.j)),
              zLine(zAt(cursor.j))]
           : ["Y = -", "X = -", "Z = -"] });
       if (ci.indices)
@@ -2461,21 +2560,21 @@
             + " of " + NZ] });
       if ((ci.maximum || props.viewAllData) && isFinite(mx))
         blocks.push({ head: "Maximum Value",
-          lines: [yLine(mx), xLine(xAt(mxi)),
+          lines: [yLine(mx), xLine(xAt(mxi, mxj)),
                   zLine(zAt(mxj))] });
       if ((ci.minimum || props.viewAllData) && isFinite(mn))
         blocks.push({ head: "Minimum Value",
-          lines: [yLine(mn), xLine(xAt(mni)),
+          lines: [yLine(mn), xLine(xAt(mni, mnj)),
                   zLine(zAt(mnj))] });
       if (ci.deltaMax && cursor && isFinite(mx))
         blocks.push({ head: "DeltaMaximumValue Class",
           lines: [yLine(mx - cur),
-                  xLine(xAt(mxi) - xAt(cursor.i)),
+                  xLine(xAt(mxi, mxj) - xAt(cursor.i, cursor.j)),
                   zLine(zAt(mxj) - zAt(cursor.j))] });
       if (ci.deltaMin && cursor && isFinite(mn))
         blocks.push({ head: "DeltaMinimumValue Class",
           lines: [yLine(cur - mn),
-                  xLine(xAt(cursor.i) - xAt(mni)),
+                  xLine(xAt(cursor.i, cursor.j) - xAt(mni, mnj)),
                   zLine(zAt(cursor.j) - zAt(mnj))] });
       if (ci.reverberation)
         blocks.push({ head: "ReverberationTime",
@@ -2810,6 +2909,18 @@
     };
     axis(props.xAxis, data.xFirst, data.xDelta, nx, data.xUnit);
     axis(props.zAxis, data.zFirst, data.zDelta, nz, data.zUnit);
+    // Data interval for the XAxisViewMode conversion;
+    // a payload may carry the mode the graph was
+    // embedded with (NVHLab v93), applied over the
+    // fresh data range like the DLL set_function path.
+    xData.min = props.xAxis.min; xData.max = props.xAxis.max;
+    xData.unit = props.xAxis.unit || "";
+    zData.min = props.zAxis.min; zData.max = props.zAxis.max;
+    xViewSaved.valid = false;
+    props.xAxisViewMode = "NONE";
+    if (data.xAxisViewMode === "Freq2Order"
+        || data.xAxisViewMode === "Order2Freq")
+      setXAxisViewMode(data.xAxisViewMode);
     if (props.yAxis) {
       props.yAxis.scale = "Linear";
       props.yAxis.manual = false;
@@ -2824,43 +2935,6 @@
     if (props.graphItems && props.graphItems[0])
       props.graphItems[0].title = externalData.name;
     invalidatePropertySheets();
-    return true;
-  }
-  // Live wave surface (the DLL test-app ripple demo):
-  // clear any NVHLab payload / 2D data so computeHeights
-  // animates the waves again. Used by the web demo's
-  // first tab; the Office object reaches the same state
-  // with no payload. Axes go back to plain wave
-  // coordinates so a previous run-up payload's Hz / RPM
-  // / dB labels do not stick to the ripples.
-  function showWaveDemo() {
-    mode2d = false; data2d = null; view2d = null;
-    if (overlay2d) overlay2d.style.display = "none";
-    externalData = null;
-    functionMode = false;
-    plainSurfaceActive = false;
-    yCanon.valid = false;
-    paused = false;
-    props.title = "3D Contour Surface (Live Wave)";
-    props.subtitle =
-      "Working: Live wave - drag: rotate, Space: pause";
-    props.functionName = "Live Wave";
-    if (props.graphItems && props.graphItems[0])
-      props.graphItems[0].title = "Live Wave";
-    const axis = (ax, min, max) => {
-      if (!ax) return;
-      ax.min = min; ax.max = max; ax.unit = "";
-      ax.scale = "Linear"; ax.manual = false;
-    };
-    axis(props.xAxis, -2, 2);
-    axis(props.zAxis, -2, 2);
-    if (props.yAxis) {
-      props.yAxis.unit = "";
-      props.yAxis.scale = "Linear";
-      props.yAxis.manual = false;
-    }
-    invalidatePropertySheets();
-    if (typeof document !== "undefined") applyTitle();
     return true;
   }
   function payloadFromXml(xml) {
@@ -4265,41 +4339,17 @@
     // imageHeight, default 640x480): filling a tall or
     // wide task pane stretched the graph away from the
     // document picture aspect. Centered in the canvas;
-    // the snapshot uses the same aspect. A host page
-    // that is not a report picture (the web demo) sets
-    // window.ActiveGLFill2d to fill the canvas instead,
-    // so maximizing / zooming the browser does not
-    // leave blank bands around a 4:3 graph.
-    const fill2d = typeof window !== "undefined"
-      && !!window.ActiveGLFill2d;
+    // the snapshot uses the same aspect.
     const aspect = reportAspect();
     let fw = w, fh = w / aspect;
     if (fh > h) { fh = h; fw = h * aspect; }
-    if (fill2d) { fw = w; fh = h; }
     overlay2d.style.display = "block";
-    // The overlay is position:absolute, so left/top are
-    // relative to its containing block (the nearest
-    // positioned ancestor), not the document. Writing
-    // document coordinates (rect + scroll) double-added
-    // that ancestor's offset: in a centered card the
-    // graph shifted right/down by the card position and
-    // was clipped at the card edge, worse the wider /
-    // more zoomed the window. Convert to containing-
-    // block coordinates; with no positioned ancestor
-    // the containing block is the document itself.
-    let baseX = (rect ? rect.left : canvas.offsetLeft)
-      + scrollX;
-    let baseY = (rect ? rect.top : canvas.offsetTop)
-      + scrollY;
-    const op = overlay2d.offsetParent;
-    if (op && rect && typeof getComputedStyle === "function"
-        && getComputedStyle(op).position !== "static") {
-      const opRect = op.getBoundingClientRect();
-      baseX = rect.left - opRect.left - (op.clientLeft || 0);
-      baseY = rect.top - opRect.top - (op.clientTop || 0);
-    }
-    overlay2d.style.left = (baseX + (w - fw) / 2) + "px";
-    overlay2d.style.top = (baseY + (h - fh) / 2) + "px";
+    overlay2d.style.left =
+      ((rect ? rect.left : canvas.offsetLeft) + scrollX
+       + (w - fw) / 2) + "px";
+    overlay2d.style.top =
+      ((rect ? rect.top : canvas.offsetTop) + scrollY
+       + (h - fh) / 2) + "px";
     overlay2d.style.width = fw + "px";
     overlay2d.style.height = fh + "px";
     const dpr = Math.min(3,
@@ -6024,147 +6074,14 @@
     ["Color", "\uC0C9\uC0C1\uC744 \uACE0\uB985\uB2C8\uB2E4. \uBC84\uD2BC\uC744 \uB204\uB974\uBA74 \uC0C9\uC0C1 \uC120\uD0DD\uCC3D\uC774 \uC5F4\uB9BD\uB2C8\uB2E4."],
     ["Visible", "\uC774 \uD56D\uBAA9\uC744 \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4."],
   ];
-  // English help, used when the host page sets
-  // window.ActiveGLHelpLanguage = "en" (the public web
-  // demo). The Office add-in does not set it, so its
-  // property help stays in Korean as before.
-  const HELP_PAGES_EN = {
-    Function: "Sets the function list and coordinate system (Magnitude/Phase etc.), spectral unit, acoustic and jw weighting, and graph type. Click an item to see its description here.",
-    General: "Sets the chart title and subtitle, color table, image size, and copy / print / save options for the whole display.",
-    XAxis: "Sets the X axis maximum and minimum, scale (Linear/Logarithmic/CPB), number format and unit display. AutoScale refits the range to the data.",
-    YAxis: "Sets the Y axis maximum and range, the dB reference value (DBReference), scale (Linear/Logarithmic/DB) and number format.",
-    ZAxis: "Sets the Z axis maximum and minimum, scale (Linear/Logarithmic/CPB), number format and unit display. AutoScale refits the range to the data.",
-    Graph3D: "Adds or deletes graph items and sets the selected item type, color, lighting (Light), transparency (Alpha) and shading mode.",
-    Graph2D: "Sets the graph area background, line and fill type and width, legend, and X/Y grid lines.",
-    Plane: "Sets transparency, texture picture, flip/rotate and gridlines for the selected front/back/left/right/top/bottom plane.",
-    Cursor: "Sets cursor display and line type, and the values shown in the cursor info pane (index, value, maximum, minimum etc.).",
-    Color: "Sets background, line, cursor and text colors. Click a color button to open the color picker; Color Map sets the surface color steps.",
-  };
-  const HELP_ITEMS_EN = [
-    ["Color Map", "Chooses the color table for the surface color steps (Default/Jet/Turbo etc.)."],
-    ["CursorInfo Width", "Sets the cursor info pane width in pixels."],
-    ["Graph Information", "Graph description text shown together with the cursor info."],
-    ["Show Cursor Info", "Shows the cursor info pane automatically when the cursor moves."],
-    ["View Graph Infomation", "Shows graph information in the cursor info pane."],
-    ["View Graph Information", "Shows graph information in the cursor info pane."],
-    ["ViewAllData", "Shows cursor values for all series at once."],
-    ["Cursor Indices", "Shows the data index at the cursor position."],
-    ["Cursor Values", "Shows the data value at the cursor position."],
-    ["DeltaMaximumValue", "Shows the maximum-value difference over the cursor interval."],
-    ["DeltaMinimumValue", "Shows the minimum-value difference over the cursor interval."],
-    ["ReverberationTime", "Shows the reverberation time (RT) value in the cursor info."],
-    ["Maximum Value", "Shows the data maximum in the cursor info."],
-    ["MinimumValue", "Shows the data minimum in the cursor info."],
-    ["Cursor Active Mode", "Chooses the cursor mode (Main/Delta/Harmonic)."],
-    ["CursorMode", "Chooses the cursor mode (Main/Delta/Harmonic)."],
-    ["AutoScale (InputRange)", "Fits the Y axis range to the input range (InputRange)."],
-    ["AutoScale (Max)", "Fits the Y axis maximum to the data maximum and keeps the range."],
-    ["AutoScale", "Refits the axis range to the data automatically."],
-    ["DBReference", "Reference value for dB conversion. For sound pressure, 20 uPa (0.00002 Pa) is usual."],
-    ["DbReference", "Reference value for dB conversion. For sound pressure, 20 uPa (0.00002 Pa) is usual."],
-    ["Range", "Axis display range. In DB it is the dB span; in Logarithmic, the number of decades."],
-    ["Maximum", "Maximum value shown on the axis."],
-    ["Minimum", "Minimum value shown on the axis."],
-    ["Number Format", "Chooses the axis number format (Engineering/Fixed/Scientific)."],
-    ["Precision", "Chooses the number of significant digits for axis numbers."],
-    ["Selection", "Chooses whether axis values are shown as nominal or actual values."],
-    ["Linear", "Axis scale: Linear, Logarithmic, DB, or CPB octave-band display."],
-    ["Scale", "Axis scale: Linear, Logarithmic, DB, or CPB octave-band display."],
-    ["Coordinate", "Chooses the complex-data display coordinate (Magnitude/Phase/Real/Imaginary/Nyquist)."],
-    ["Spectral Unit", "Chooses the spectral unit (PWR/RMS/PSD/RSD/ESD)."],
-    ["Acoustic Weighting", "Applies acoustic weighting (A/B/C/D etc.)."],
-    ["jw Weighting", "Converts between displacement, velocity and acceleration by jw weighting."],
-    ["Graph Type", "Chooses the graph display type."],
-    ["GraphType", "Chooses the display type of the selected graph item."],
-    ["CompareMode", "Overlays comparison graphs."],
-    ["Graph List", "Chooses a graph item. Click the check to show or hide it."],
-    ["Plane List", "Chooses the plane to set. Click the check to show or hide it."],
-    ["Function List", "Chooses the functions to display. Click the check to show or hide one."],
-    ["ChartTitle Visible", "Shows or hides the chart title."],
-    ["ChartSubTitle Visible", "Shows or hides the chart subtitle."],
-    ["ChartSubTitle", "Chart subtitle text."],
-    ["ChartTitle", "Chart title text."],
-    ["Axis Info Font Size", "Sets the axis info font size."],
-    ["Title Font Size", "Sets the chart title font size."],
-    ["SubTitle Font Size", "Sets the chart subtitle font size."],
-    ["ColorTable Color Number", "Sets the number of color steps."],
-    ["ColorTable Width", "Sets the color table width."],
-    ["ColorTable Visible", "Shows or hides the color step table (color table)."],
-    ["Colortable Visible", "Shows or hides the color step table (color table)."],
-    ["Color Number", "Sets the number of color steps."],
-    ["Object Height", "Sets the height ratio of the 3D graph object."],
-    ["Image Size", "Sets the size and format of copied/saved images."],
-    ["Bitmap File Resolution", "Sets the bitmap save resolution (DPI)."],
-    ["Bitmap", "Chooses the save file format (Bitmap/Meta)."],
-    ["Copy", "Copies the graph image to the clipboard."],
-    ["Print", "Prints the graph."],
-    ["Save", "Saves the graph as an image file."],
-    ["Axis Arrow Visible", "Shows or hides the axis direction arrows."],
-    ["Transform Mode", "Chooses the mouse operation mode (rotate/move/zoom/pick)."],
-    ["Rotation", "Chooses the mouse operation mode (rotate/move/zoom/pick)."],
-    ["Memory save mode", "Displays in memory-saving mode."],
-    ["AxisConvert", "Turns axis conversion display on or off."],
-    ["TopView Mode", "Displays as a 2D-style top view (TopView)."],
-    ["Sync YAxis Scale", "Matches the Y axis scale across graphs."],
-    ["Sync Weighting", "Matches weighting settings across graphs."],
-    ["Sync Graph", "Matches settings across graphs."],
-    ["Sync FillStyle", "Matches the fill style across graphs."],
-    ["BackStyle", "Chooses a transparent or solid graph area background."],
-    ["FillStyle", "Chooses how the area under the graph is filled."],
-    ["LineStyle", "Chooses the line type (solid, dashed etc.)."],
-    ["LineWidth", "Sets the line width."],
-    ["Legend", "Shows or hides the legend."],
-    ["GraphArea", "Sets how the graph area is displayed."],
-    ["X - Grid", "Sets X axis gridline display, type and width."],
-    ["Y - Grid", "Sets Y axis gridline display, type and width."],
-    ["Gridline", "Sets gridline type, width and color."],
-    ["Light Position", "Enters the light position (X/Y/Z)."],
-    ["Light", "Turns the lighting effect on or off."],
-    ["Blending", "Turns transparency blending on or off."],
-    ["Antialiasing", "Turns on antialiasing to reduce jagged edges."],
-    ["Phong", "Turns Phong shading on or off."],
-    ["Color Shade", "Color step mode: Flat is discrete bands, Smooth is a continuous gradient."],
-    ["Smooth", "Color step mode: Flat is discrete bands, Smooth is a continuous gradient."],
-    ["Ambient", "Adjusts the ambient light intensity."],
-    ["Diffuse", "Adjusts the diffuse light intensity."],
-    ["Alpha", "Adjusts transparency. Larger values are more opaque."],
-    ["Transparent", "Sets transparent display and its degree."],
-    ["Texture", "Shows a texture picture on the plane."],
-    ["Load Bitmap", "Loads a bitmap picture to attach to the plane."],
-    ["Adjust Plane", "Flips or rotates the plane picture."],
-    ["Flip", "Flips the plane picture."],
-    ["Rotate", "Rotates the plane picture by 90 degrees."],
-    ["AutoYZ", "Fits the Y/Z plane size automatically."],
-    ["Default", "Restores the selected plane settings to defaults."],
-    ["Add Cursor", "Sets display and line type of the additional cursor."],
-    ["X - Cursor", "Sets display and line type of the X cursor."],
-    ["Y - Cursor", "Sets display and line type of the Y cursor."],
-    ["X Cursor", "Sets display and line type of the X cursor."],
-    ["Z Cursor", "Sets display and line type of the Z cursor."],
-    ["Cursor Info", "Shows or hides the cursor info pane."],
-    ["Cursor", "Sets cursor display and line type."],
-    ["Total", "Shows the total value in the cursor info."],
-    ["Add", "Adds one graph item."],
-    ["Delete", "Deletes the selected graph item."],
-    ["Width", "Sets the width."],
-    ["Height", "Sets the height."],
-    ["Unit", "Sets the axis unit text and whether it is shown."],
-    ["Font Color", "Chooses the text color. Click the button to open the color picker."],
-    ["Color", "Chooses a color. Click the button to open the color picker."],
-    ["Visible", "Shows or hides this item."],
-  ];
   function helpForLabel(label, page) {
-    const en = typeof window !== "undefined"
-      && window.ActiveGLHelpLanguage === "en";
-    const items = en ? HELP_ITEMS_EN : HELP_ITEMS;
-    const pages = en ? HELP_PAGES_EN : HELP_PAGES;
     if (label) {
       const low = label.toLowerCase();
-      for (const [keyword, text] of items)
+      for (const [keyword, text] of HELP_ITEMS)
         if (low.indexOf(keyword.toLowerCase()) >= 0)
           return label + ": " + text;
     }
-    return page + ": " + (pages[page] || "");
+    return page + ": " + (HELP_PAGES[page] || "");
   }
   // Adds the round ! button to the panel header and the
   // help area under the tabs. Opening shows the current
@@ -7071,12 +6988,28 @@
     {
       const { right, unitRow } = axisPage(pages.XAxis, props.xAxis, "X");
       right.appendChild(buttonRow([["AutoScale", () => {
-        props.xAxis.min = 0; props.xAxis.max = X_MAX;
-        props.xAxis.manual = false; rebuildSheet("XAxis");
+        // Data interval, converted under the current
+        // view (DLL ag3d_auto_scale); the saved NONE
+        // range follows the data.
+        props.xAxis.min = xData.min; props.xAxis.max = xData.max;
+        props.xAxis.manual = false;
+        const mode = xViewMode();
+        if (mode !== "NONE") {
+          xViewSaved.min = xData.min;
+          xViewSaved.max = xData.max;
+          xViewSaved.valid = true;
+          const zref = mode === "Freq2Order"
+            ? (props.zAxis.min > 0 ? props.zAxis.min
+               : zData.min)
+            : props.zAxis.max;
+          props.xAxis.min = xViewConvert(mode, xData.min, zref);
+          props.xAxis.max = xViewConvert(mode, xData.max, zref);
+        }
+        rebuildSheet("XAxis");
       }]]));
       const viewBtns = buttonRow(
         ["NONE","Freq2Order","Order2Freq"].map(mode => [mode, () => {
-          props.xAxisViewMode = mode; rebuildSheet("XAxis");
+          setXAxisViewMode(mode); rebuildSheet("XAxis");
         }]));
       viewBtns.querySelectorAll("button").forEach(b => {
         if (b.textContent === props.xAxisViewMode)
@@ -7121,7 +7054,7 @@
     {
       const { right, unitRow } = axisPage(pages.ZAxis, props.zAxis, "Z");
       right.appendChild(buttonRow([["AutoScale", () => {
-        props.zAxis.min = Z_MIN; props.zAxis.max = Z_MAX;
+        props.zAxis.min = zData.min; props.zAxis.max = zData.max;
         props.zAxis.manual = false; rebuildSheet("ZAxis");
       }]]));
       right.appendChild(unitRow);
@@ -7642,6 +7575,17 @@
       } else if (e.key === "f" || e.key === "F") {
         externalData = null;
         functionMode = !functionMode;
+        // Back to the demo data interval (0..200 Hz,
+        // 1000..4000 RPM) so the converted-view mapping
+        // and axis labels follow the demo again.
+        xData.min = 0; xData.max = X_MAX; xData.unit = "Hz";
+        zData.min = Z_MIN; zData.max = Z_MAX;
+        xViewSaved.valid = false;
+        props.xAxisViewMode = "NONE";
+        props.xAxis.min = 0; props.xAxis.max = X_MAX;
+        props.xAxis.unit = "Hz";
+        props.zAxis.min = Z_MIN; props.zAxis.max = Z_MAX;
+        props.zAxis.unit = "RPM";
       } else if (e.key.startsWith("Arrow")) {
         e.preventDefault();
         if (!cursor) cursor = { i: 40, j: 40 };
@@ -7677,7 +7621,7 @@
     requestAnimationFrame(draw);
   }
   const api = {
-    init, showWaveDemo,
+    init,
     canvas: () => (mode2d && overlay2d) ? overlay2d
                                         : canvas,
     properties: () => props,
@@ -7711,8 +7655,9 @@
              getFunctionMode: () => functionMode,
              getYRange: () => ({ lo: yLo, hi: yHi, ticks: yTicks }),
              loadSavedState, saveState, SETTINGS_KEY,
-             applyNvhlabPayload, showWaveDemo,
-             payloadFromXml,
+             applyNvhlabPayload, payloadFromXml,
+             setXAxisViewMode, xViewMode, xDisplayAt,
+             xData, zData,
              loadNvhlabPayload, inOffice,
              collectNvhlabPayloads, showNvhlabPayload,
              showNvhlabPayloadById, pictureTagId,

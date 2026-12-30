@@ -1,8 +1,21 @@
-# ActiveGL3D Office 추가 기능 (v39)
+# ActiveGL3D Office 추가 기능 (v40)
 
 Office 문서 안에 살아 있는 3D 그래프를 넣는 ActiveX 대체 방안입니다.
 1단계(문서 안 그래프 삽입·회전 확인)에 이어 축정보 표시와
 프로퍼티 페이지를 추가했고, 3단계에서 9개 페이지 전부를 원본 항목대로 채웠습니다.
+
+## v40 변경 (2026-12-30)
+
+XAxis 페이지 NONE / Freq2Order / Order2Freq가
+실제로 동작합니다(DLL v35와 동일). Freq2Order는
+Order = Hz x 60 / RPM, Order2Freq는
+Hz = Order x RPM / 60으로 각 행(RPM)마다 정점
+X를 변환하고, 전환 시 X축 범위는 Freq2Order는
+Z 최소값, Order2Freq는 Z 최대값으로 변환되며
+NONE으로 돌아가면 원래 범위가 복원됩니다.
+NVHLab v93이 임베드 페이로드에 넣은
+xAxisViewMode를 읽어 변환 상태로 열립니다.
+매니페스트 1.0.40.0, graph.js?v=40.
 
 ## v39 변경 (2026-12-30)
 
