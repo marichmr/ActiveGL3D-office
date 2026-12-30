@@ -2,15 +2,167 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>ActiveGL3D Office Add-in</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ActiveGL2D / ActiveGL3D - Live Web Demo | AVISS NVHLab</title>
+<meta name="description" content="Live browser demo of AVISS ActiveGL2D and ActiveGL3D graph objects: 3D waterfall, autospectrum, Vold-Kalman order tracking and CPB octave graphs with full property pages. The same live graphs embed in Excel, PowerPoint and Word reports." />
+<link rel="icon" href="assets/icon-32.png" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI", "Malgun Gothic", sans-serif;
+    color:#1B1B1B; background:#F7F9FC; }
+  header { background:#0B2C4A; color:#fff; padding:28px 20px 22px; }
+  .wrap { max-width:1180px; margin:0 auto; padding:0 20px; }
+  header .wrap { display:flex; gap:18px; align-items:center; }
+  header img { width:64px; height:64px; border-radius:12px; background:#fff; }
+  h1 { margin:0; font-size:30px; line-height:1.2; }
+  header p { margin:6px 0 0; color:#C9DDF2; font-size:15px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:8px; margin:22px 0 12px; }
+  .tabs button { padding:9px 16px; font-size:14px; cursor:pointer;
+    border:1px solid #D6DEE8; border-radius:999px; background:#fff;
+    color:#0F6CBD; }
+  .tabs button.on { background:#0F6CBD; color:#fff; border-color:#0F6CBD;
+    font-weight:600; }
+  #demoCard { position:relative; background:#fff; border:1px solid #D6DEE8;
+    border-radius:12px; box-shadow:0 8px 28px rgba(27,27,27,.10);
+    height:640px; display:flex; flex-direction:column; overflow:hidden; }
+  #ag3dPropsBtn { position:absolute !important; top:8px; }
+  #title { padding:8px 120px 2px 12px; font-size:15px; font-weight:600; }
+  #subtitle { padding:0 12px 4px; font-size:12px; color:#444; }
+  #graphRow { display:flex; flex-direction:row; flex:1 1 auto;
+    min-height:0; min-width:0; }
+  #graphCol { display:flex; flex-direction:column; flex:1 1 auto;
+    min-width:0; min-height:0; }
+  #gl { width:100%; flex:1 1 auto; min-height:0; min-width:0;
+    display:block; outline:none; touch-action:none; }
+  #cursorSplit { flex:none; width:6px; display:none; cursor:ew-resize;
+    background:#d0d0d0; border-left:1px solid #a0a0a0;
+    border-right:1px solid #a0a0a0; touch-action:none; }
+  #cursorInfo { flex:none; width:180px; display:none; overflow:auto;
+    padding:8px 10px; font-size:12px; line-height:1.45;
+    word-break:break-word; background:#fff; }
+  #statusBar { padding:3px 12px; font-size:12px; min-height:18px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    border-top:1px solid #E6EDF5; color:#33526E; }
+  #demoNote { color:#33526E; font-size:13px; margin:10px 2px 0; }
+  section { padding:26px 0 6px; }
+  h2 { font-size:21px; margin:0 0 12px; color:#0B2C4A; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
+    gap:14px; }
+  .card { background:#fff; border:1px solid #D6DEE8; border-radius:10px;
+    padding:16px; }
+  .card h3 { margin:0 0 8px; font-size:16px; color:#0F6CBD; }
+  .card p, li { font-size:14px; line-height:1.55; color:#2E3B47; }
+  ul { margin:0; padding-left:20px; }
+  footer { margin:30px 0 0; padding:20px 0 30px; color:#5A6B7C;
+    font-size:13px; border-top:1px solid #D6DEE8; }
+  a { color:#0F6CBD; }
+  @media (max-width:700px) {
+    h1 { font-size:23px; }
+    #demoCard { height:480px; }
+    header img { width:48px; height:48px; }
+  }
+</style>
 </head>
 <body>
-<h1>ActiveGL3D Office Add-in</h1>
-<p>Real-time 3D graph for Excel, PowerPoint and Word.</p>
-<ul>
-  <li><a href="src/content.html">Graph demo (content add-in page)</a></li>
-  <li><a href="manifest-content.xml">manifest-content.xml</a> (Excel / PowerPoint, embedded in document)</li>
-  <li><a href="manifest-taskpane.xml">manifest-taskpane.xml</a> (Word / Excel / PowerPoint, task pane)</li>
-</ul>
+<header>
+  <div class="wrap">
+    <img src="assets/icon-80.png" alt="ActiveGL graph icon" />
+    <div>
+      <h1>ActiveGL2D / ActiveGL3D Live Demo</h1>
+      <p>AVISS NVHLab graph objects, running live in your browser -
+         the same graphs embed in Excel, PowerPoint and Word reports.
+         <br />브라우저에서 바로 돌아가는 AVISS NVHLab 그래프 개체 데모입니다.</p>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="tabs" role="tablist" aria-label="Demo graphs">
+    <button type="button" data-demo="waterfall" class="on">3D Waterfall</button>
+    <button type="button" data-demo="autospectrum">2D Autospectrum</button>
+    <button type="button" data-demo="order">Order Tracking</button>
+    <button type="button" data-demo="cpb">CPB 1/3 Octave</button>
+  </div>
+
+  <div id="demoCard">
+    <div id="graphRow">
+      <div id="graphCol">
+        <div id="title">Autospectrum Waterfall (Run-up)</div>
+        <div id="subtitle">Working: Input: FFT Analyzer - live web demo</div>
+        <canvas id="gl"></canvas>
+      </div>
+      <div id="cursorSplit" title="Drag to resize cursor info"></div>
+      <div id="cursorInfo"></div>
+    </div>
+    <div id="statusBar"></div>
+  </div>
+  <p id="demoNote"></p>
+
+  <section>
+    <h2>Try it</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>Rotate, zoom, pick</h3>
+        <p>Drag to rotate the 3D surface, wheel to zoom,
+           Ctrl+click to place the picking cursor, arrow keys
+           to fine-adjust it (Shift = 10 steps). In 2D, click
+           for the cursor, drag to pan, double-click to reset.</p>
+      </div>
+      <div class="card">
+        <h3>Full property pages</h3>
+        <p>Right-click the graph, or use the Properties button.
+           All original pages are here: Function conversion
+           (Coordinate, Spectral Unit, weighting, dB reference),
+           axes, Graph2D / Graph3D, Plane, Cursor and Color,
+           with an in-page help button on every page.</p>
+      </div>
+      <div class="card">
+        <h3>Cursor info pane</h3>
+        <p>Cursor values, indices, maximum / minimum, delta and
+           total are shown in the split pane beside the graph,
+           exactly as in NVHLab. Drag the divider to resize it.</p>
+      </div>
+      <div class="card">
+        <h3>Active reporting</h3>
+        <p>These are not pictures. In NVHLab, Graph &gt; Embed in
+           Office puts the live 2D / 3D object, with its data,
+           into Excel, PowerPoint or Word - readers rotate,
+           re-scale and read cursor values in the report itself.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>About AVISS NVHLab</h2>
+    <div class="card">
+      <p>NVHLab is a vibration and noise measurement and analysis
+         system: FFT, CPB octave, Overall, tachometer and
+         Vold-Kalman order tracking (tacholess and tacho),
+         time-frequency analysis, and MEMS accelerometer
+         monitoring over USB / Wi-Fi / MQTT. ActiveGL2D and
+         ActiveGL3D are its graph objects, shared between the
+         desktop application, Office documents and this web demo -
+         one renderer, identical data, settings and display.</p>
+      <ul>
+        <li>Web: <a href="http://www.aviss.com">www.aviss.com</a></li>
+        <li>Office add-in manifests:
+          <a href="manifest-content.xml">content (Excel / PowerPoint)</a>,
+          <a href="manifest-taskpane.xml">task pane (Word)</a></li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    AVISS - ActiveGL2D / ActiveGL3D web demo. Demo data on this
+    page is simulated run-up data for illustration.
+    Color maps: matplotlib (BSD-style license); Turbo by
+    Anton Mikhailov (Apache 2.0).
+  </div>
+</footer>
+
+<script src="src/graph.js?v=39"></script>
+<script src="demo.js?v=1"></script>
 </body>
 </html>
