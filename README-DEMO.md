@@ -1,4 +1,4 @@
-# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v1
+# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v2
 
 Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모입니다.
 웹 전용 그래프를 새로 만들지 않았습니다. Excel·PowerPoint·Word 안에서
@@ -35,3 +35,9 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 - 우클릭 또는 Properties 버튼으로 2D·3D 속성창 전체가 열립니다.
 - 칼라맵 출처 표기는 페이지 하단에 넣었습니다
   (matplotlib BSD 계열, Turbo는 Anton Mikhailov, Apache 2.0).
+
+
+## v2 변경
+
+- 그래프 선택 탭 4개를 굵은 테두리·큰 글자로 표시하고, 스크롤해도 화면 위에 고정(sticky)되게 했습니다.
+- 탭 위에 'Select demo graph / 그래프 선택 (4)' 제목을 넣었습니다.
