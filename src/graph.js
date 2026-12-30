@@ -1,4 +1,12 @@
 // ActiveGL3D Office add-in v39: WebGL2 demo renderer with
+// Web demo v6: 2D overlay positioned relative to its
+// containing block (a centered card no longer shifts
+// the graph right/down and clips it on maximize/zoom),
+// opt-in window.ActiveGLFill2d fill instead of the
+// report-aspect letterbox, and showWaveDemo() for the
+// live rippling contour surface. The add-in pages set
+// neither flag nor call, so their behavior is unchanged
+// apart from the overlay offset bugfix.
 // v39: modernized 2D/3D property panels (white pages,
 // #0F6CBD accent, rounded corners) with a ! help button
 // that explains the current page and the focused item.
@@ -2818,6 +2826,43 @@
     invalidatePropertySheets();
     return true;
   }
+  // Live wave surface (the DLL test-app ripple demo):
+  // clear any NVHLab payload / 2D data so computeHeights
+  // animates the waves again. Used by the web demo's
+  // first tab; the Office object reaches the same state
+  // with no payload. Axes go back to plain wave
+  // coordinates so a previous run-up payload's Hz / RPM
+  // / dB labels do not stick to the ripples.
+  function showWaveDemo() {
+    mode2d = false; data2d = null; view2d = null;
+    if (overlay2d) overlay2d.style.display = "none";
+    externalData = null;
+    functionMode = false;
+    plainSurfaceActive = false;
+    yCanon.valid = false;
+    paused = false;
+    props.title = "3D Contour Surface (Live Wave)";
+    props.subtitle =
+      "Working: Live wave - drag: rotate, Space: pause";
+    props.functionName = "Live Wave";
+    if (props.graphItems && props.graphItems[0])
+      props.graphItems[0].title = "Live Wave";
+    const axis = (ax, min, max) => {
+      if (!ax) return;
+      ax.min = min; ax.max = max; ax.unit = "";
+      ax.scale = "Linear"; ax.manual = false;
+    };
+    axis(props.xAxis, -2, 2);
+    axis(props.zAxis, -2, 2);
+    if (props.yAxis) {
+      props.yAxis.unit = "";
+      props.yAxis.scale = "Linear";
+      props.yAxis.manual = false;
+    }
+    invalidatePropertySheets();
+    if (typeof document !== "undefined") applyTitle();
+    return true;
+  }
   function payloadFromXml(xml) {
     if (!xml || typeof xml !== "string") return null;
     const m = xml.match(/<payload[^>]*>([\s\S]*?)<\/payload>/);
@@ -4220,17 +4265,41 @@
     // imageHeight, default 640x480): filling a tall or
     // wide task pane stretched the graph away from the
     // document picture aspect. Centered in the canvas;
-    // the snapshot uses the same aspect.
+    // the snapshot uses the same aspect. A host page
+    // that is not a report picture (the web demo) sets
+    // window.ActiveGLFill2d to fill the canvas instead,
+    // so maximizing / zooming the browser does not
+    // leave blank bands around a 4:3 graph.
+    const fill2d = typeof window !== "undefined"
+      && !!window.ActiveGLFill2d;
     const aspect = reportAspect();
     let fw = w, fh = w / aspect;
     if (fh > h) { fh = h; fw = h * aspect; }
+    if (fill2d) { fw = w; fh = h; }
     overlay2d.style.display = "block";
-    overlay2d.style.left =
-      ((rect ? rect.left : canvas.offsetLeft) + scrollX
-       + (w - fw) / 2) + "px";
-    overlay2d.style.top =
-      ((rect ? rect.top : canvas.offsetTop) + scrollY
-       + (h - fh) / 2) + "px";
+    // The overlay is position:absolute, so left/top are
+    // relative to its containing block (the nearest
+    // positioned ancestor), not the document. Writing
+    // document coordinates (rect + scroll) double-added
+    // that ancestor's offset: in a centered card the
+    // graph shifted right/down by the card position and
+    // was clipped at the card edge, worse the wider /
+    // more zoomed the window. Convert to containing-
+    // block coordinates; with no positioned ancestor
+    // the containing block is the document itself.
+    let baseX = (rect ? rect.left : canvas.offsetLeft)
+      + scrollX;
+    let baseY = (rect ? rect.top : canvas.offsetTop)
+      + scrollY;
+    const op = overlay2d.offsetParent;
+    if (op && rect && typeof getComputedStyle === "function"
+        && getComputedStyle(op).position !== "static") {
+      const opRect = op.getBoundingClientRect();
+      baseX = rect.left - opRect.left - (op.clientLeft || 0);
+      baseY = rect.top - opRect.top - (op.clientTop || 0);
+    }
+    overlay2d.style.left = (baseX + (w - fw) / 2) + "px";
+    overlay2d.style.top = (baseY + (h - fh) / 2) + "px";
     overlay2d.style.width = fw + "px";
     overlay2d.style.height = fh + "px";
     const dpr = Math.min(3,
@@ -7608,7 +7677,7 @@
     requestAnimationFrame(draw);
   }
   const api = {
-    init,
+    init, showWaveDemo,
     canvas: () => (mode2d && overlay2d) ? overlay2d
                                         : canvas,
     properties: () => props,
@@ -7642,7 +7711,8 @@
              getFunctionMode: () => functionMode,
              getYRange: () => ({ lo: yLo, hi: yHi, ticks: yTicks }),
              loadSavedState, saveState, SETTINGS_KEY,
-             applyNvhlabPayload, payloadFromXml,
+             applyNvhlabPayload, showWaveDemo,
+             payloadFromXml,
              loadNvhlabPayload, inOffice,
              collectNvhlabPayloads, showNvhlabPayload,
              showNvhlabPayloadById, pictureTagId,

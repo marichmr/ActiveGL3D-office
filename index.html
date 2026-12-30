@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>ActiveGL2D / ActiveGL3D - Live Web Demo | AVISS NVHLab</title>
-<meta name="description" content="Live browser demo of AVISS ActiveGL2D and ActiveGL3D graph objects: 3D waterfall, autospectrum, Vold-Kalman order tracking and CPB octave graphs with full property pages. The same live graphs embed in Excel, PowerPoint and Word reports." />
+<meta name="description" content="Live browser demo of AVISS ActiveGL2D and ActiveGL3D graph objects: live 3D contour wave surface, autospectrum, Vold-Kalman order tracking and CPB octave graphs with full property pages. The same live graphs embed in Excel, PowerPoint and Word reports." />
 <link rel="icon" href="assets/icon-32.png" />
 <style>
   * { box-sizing: border-box; }
@@ -28,13 +28,18 @@
     font-weight:600; }
   #demoCard { position:relative; background:#fff; border:1px solid #D6DEE8;
     border-radius:12px; box-shadow:0 8px 28px rgba(27,27,27,.10);
-    height:640px; display:flex; flex-direction:column; overflow:hidden; }
+    /* Follow the viewport so browser zoom / a maximized
+       window keeps the whole graph on screen instead of
+       a fixed 640px card running past the fold. */
+    height:clamp(420px, calc(100vh - 170px), 640px);
+    display:flex; flex-direction:column; overflow:hidden; }
   #ag3dPropsBtn { position:absolute !important; top:98px; }
   #title { padding:8px 120px 2px 12px; font-size:15px; font-weight:600; }
   #subtitle { padding:0 12px 4px; font-size:12px; color:#444; }
   #graphRow { display:flex; flex-direction:row; flex:1 1 auto;
     min-height:0; min-width:0; }
-  #graphCol { display:flex; flex-direction:column; flex:1 1 auto;
+  #graphCol { position:relative; display:flex;
+    flex-direction:column; flex:1 1 auto;
     min-width:0; min-height:0; }
   #gl { width:100%; flex:1 1 auto; min-height:0; min-width:0;
     display:block; outline:none; touch-action:none; }
@@ -62,7 +67,8 @@
   a { color:#0F6CBD; }
   @media (max-width:700px) {
     h1 { font-size:23px; }
-    #demoCard { height:480px; }
+    #demoCard { height:clamp(400px, calc(100vh - 150px), 520px); }
+    .tabs button { padding:9px 14px; font-size:14px; }
     header img { width:48px; height:48px; }
   }
 </style>
@@ -82,9 +88,9 @@
 <main class="wrap">
   <div id="demoCard">
   <div class="tabsBar">
-    <p class="tabsLabel">Select demo graph (4) - Demo v5</p>
+    <p class="tabsLabel">Select demo graph (4) - Demo v6</p>
     <div class="tabs" role="tablist" aria-label="Demo graphs">
-      <button type="button" data-demo="waterfall" class="on">1. 3D Contour Surface</button>
+      <button type="button" data-demo="wave" class="on">1. 3D Contour Surface</button>
       <button type="button" data-demo="autospectrum">2. 2D Autospectrum</button>
       <button type="button" data-demo="order">3. Order Tracking</button>
       <button type="button" data-demo="cpb">4. CPB 1/3 Octave</button>
@@ -93,8 +99,8 @@
 
     <div id="graphRow">
       <div id="graphCol">
-        <div id="title">Autospectrum Waterfall (Run-up)</div>
-        <div id="subtitle">Working: Input: FFT Analyzer - live web demo</div>
+        <div id="title">3D Contour Surface (Live Wave)</div>
+        <div id="subtitle">Working: Live wave - drag: rotate, Space: pause</div>
         <canvas id="gl"></canvas>
       </div>
       <div id="cursorSplit" title="Drag to resize cursor info"></div>
@@ -109,7 +115,8 @@
     <div class="grid">
       <div class="card">
         <h3>Rotate, zoom, pick</h3>
-        <p>Drag to rotate the 3D surface, wheel to zoom,
+        <p>The 3D contour surface ripples live (Space pauses
+           it). Drag to rotate the 3D surface, wheel to zoom,
            Ctrl+click to place the picking cursor, arrow keys
            to fine-adjust it (Shift = 10 steps). In 2D, click
            for the cursor, drag to pan, double-click to reset.</p>
@@ -168,8 +175,9 @@
   </div>
 </footer>
 
-<script>window.ActiveGLHelpLanguage = "en";</script>
-<script src="src/graph.js?v=40"></script>
-<script src="demo.js?v=4"></script>
+<script>window.ActiveGLHelpLanguage = "en";
+window.ActiveGLFill2d = true;</script>
+<script src="src/graph.js?v=41"></script>
+<script src="demo.js?v=5"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v5
+# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v6
 
 Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모입니다.
 웹 전용 그래프를 새로 만들지 않았습니다. Excel·PowerPoint·Word 안에서
@@ -8,8 +8,8 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 
 - `index.html` — 홍보 데모 페이지 (3D Contour Surface / 2D Autospectrum /
   Order Tracking / CPB 1/3 Octave 탭)
-- `demo.js` — 데모 데이터 생성 (런업 시뮬레이션 데이터)
-- `src/graph.js` — Office 추가 기능 v39 그래프 렌더러 (변경 없음)
+- `demo.js` — 1번 탭 라이브 파동 전환과 2D 데모 데이터 생성 (런업 시뮬레이션 데이터)
+- `src/graph.js` — Office 추가 기능 v39 그래프 렌더러 + 웹 데모 v6 수정 (아래 참조). 추가 기능 페이지는 새 플래그를 설정하지 않으므로 동작은 오버레이 오프셋 버그 수정만 반영됩니다. 다음 추가 기능 패키지에도 같은 `graph.js`를 넣어야 버전이 맞습니다.
 - `assets/` — 아이콘
 - `manifest-content.xml`, `manifest-taskpane.xml` — 기존 Office
   추가 기능 매니페스트 (변경 없음, 데모 페이지 링크용으로 포함)
@@ -19,8 +19,10 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 1. 이 zip 내용물을 GitHub 저장소
    `marichmr/ActiveGL3D-office` 루트에 덮어씁니다.
    - `index.html`만 기존 안내 페이지에서 데모 페이지로 바뀝니다.
-   - 매니페스트와 `src/graph.js` 경로는 그대로라 Office 추가
-     기능 동작에는 영향이 없습니다.
+   - 매니페스트와 `src/graph.js` 경로는 그대로입니다.
+     `graph.js` 내용은 v6에서 바뀌었지만(2D 오버레이 오프셋
+     버그 수정, 웹 데모 전용 채움 플래그와 라이브 파동
+     진입점) 추가 기능 동작에는 그 버그 수정만 반영됩니다.
 2. 게시 주소: https://marichmr.github.io/ActiveGL3D-office/
 3. 홍보 링크로 위 주소를 그대로 공유하면 됩니다.
 
@@ -31,7 +33,7 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 
 ## 확인 사항
 
-- 데모 데이터는 홍보용 시뮬레이션 런업 데이터입니다.
+- 1번 탭은 연속으로 물결치는 라이브 파동 서피스입니다(스페이스바로 일시정지). 2D 탭 데이터는 홍보용 시뮬레이션 런업 데이터입니다.
 - 우클릭 또는 Properties 버튼으로 2D·3D 속성창 전체가 열립니다.
 - 칼라맵 출처 표기는 페이지 하단에 넣었습니다
   (matplotlib BSD 계열, Turbo는 Anton Mikhailov, Apache 2.0).
@@ -72,13 +74,15 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 
 `samples/` 폴더에 탭별 샘플 파일이 들어 있습니다.
 
-- `samples/waterfall.json` — 1. 3D Contour Surface
 - `samples/autospectrum.json` — 2. 2D Autospectrum
 - `samples/order.json` — 3. Order Tracking
 - `samples/cpb.json` — 4. CPB 1/3 Octave
 
-같은 이름의 파일 내용만 NVHLab 페이로드 JSON으로 바꾸고
-GitHub 저장소에 다시 올리면 그 그래프가 교체됩니다.
+1번 탭(3D Contour Surface)은 라이브 파동이라 샘플 파일이
+없습니다. 예전 게시본의 `samples/waterfall.json`이 저장소에
+남아 있어도 무시되며, 지워도 됩니다.
+2D 탭은 같은 이름의 파일 내용만 NVHLab 페이로드 JSON으로
+바꾸고 GitHub 저장소에 다시 올리면 그 그래프가 교체됩니다.
 파일을 지우면 내장 시뮬레이션 데이터가 다시 나옵니다.
 업로드할 때 `samples` 폴더 구조가 유지되어야 합니다.
 구조가 깨져 파일이 루트에 올라가면 내장 데이터가 나옵니다.
@@ -132,7 +136,7 @@ GitHub 저장소에 다시 올리면 그 그래프가 교체됩니다.
 
 ### 방법 2. 내장 시뮬레이션 데이터 수정
 
-`demo.js`의 `waterfall3d()`, `autospectrum2d()`,
+`demo.js`의 `autospectrum2d()`,
 `order2d()`, `cpb2d()` 함수가 내장 데이터를 만듭니다.
 피크 위치·크기 같은 수치를 바꾸면 시뮬레이션 모양이
 바뀝니다. 단, `samples/`에 같은 탭의 JSON이 있으면
@@ -155,4 +159,27 @@ GitHub 저장소에 다시 올리면 그 그래프가 교체됩니다.
   바꿨습니다. 샘플 파일 이름(`samples/waterfall.json`)과 데이터는
   그대로입니다.
 - 게시 후에는 Ctrl+F5로 새로고침하고, 탭 띠에 'Demo v5'가
+  보이는지 확인하세요.
+
+
+## v6 변경
+
+- 브라우저 창을 최대화하거나 확대하면 2D 그래프가 오른쪽
+  아래로 밀리고 카드 가장자리에서 잘리던 문제를 고쳤습니다.
+  원인은 2D 오버레이 캔버스의 절대좌표를 문서 좌표로 쓴
+  것이어서, 가운데 정렬된 카드 위치만큼 이중으로 밀렸습니다.
+  이제 포함 블록 기준 좌표로 계산합니다.
+- 웹 데모에서는 2D 그래프가 보고서 종횡비(4:3) 레터박스가
+  아니라 그래프 영역을 꽉 채웁니다
+  (`window.ActiveGLFill2d`). Office 추가 기능은 종전대로
+  레터박스를 유지합니다.
+- 데모 카드 높이가 뷰포트를 따라가므로 확대해도 그래프
+  전체가 화면 안에 들어오고, Properties 버튼 위치도 탭
+  줄바꿈(두 줄)을 따라갑니다.
+- 1번 탭 3D Contour Surface를 정지된 런업 서피스에서
+  연속으로 물결치는 라이브 파동 그래프로 바꿨습니다.
+  드래그 회전·휠 줌·Ctrl+클릭 커서·속성창은 그대로이고,
+  스페이스바로 파동을 멈출 수 있습니다. 다른 탭을 다녀와도
+  파동은 이어서 움직입니다.
+- 게시 후에는 Ctrl+F5로 새로고침하고, 탭 띠에 'Demo v6'가
   보이는지 확인하세요.

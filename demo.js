@@ -4,44 +4,20 @@
 // runs here in a plain browser. Demo payloads use the
 // NVHLab embed format (applyNvhlabPayload).
 //
-// Replacing a sample graph: put an NVHLab payload JSON
-// file in samples/ with the same name (waterfall.json,
-// autospectrum.json, order.json, cpb.json) and publish
-// again - no code change needed. If a sample file is
-// missing or invalid, the built-in simulated data below
-// is shown instead. See README-DEMO.md for the payload
-// format and for adding a new tab.
+// Tab 1 is the live wave surface (showWaveDemo in
+// graph.js): ripples animate continuously, Space
+// pauses. It takes no sample file, so a leftover
+// samples/waterfall.json from an older demo publish
+// is ignored.
+// Replacing a 2D sample graph: put an NVHLab payload
+// JSON file in samples/ with the same name
+// (autospectrum.json, order.json, cpb.json) and
+// publish again - no code change needed. If a sample
+// file is missing or invalid, the built-in simulated
+// data below is shown instead. See README-DEMO.md
+// for the payload format and for adding a new tab.
 (function () {
   "use strict";
-
-  function waterfall3d() {
-    const nx = 81, nz = 61, values = [];
-    for (let j = 0; j < nz; j++) {
-      const rpm = 1000 + j * 50;          // 1000..4000 RPM
-      const shaft = rpm / 60;
-      for (let i = 0; i < nx; i++) {
-        const f = i * 2.5;                // 0..200 Hz
-        let v = 34 + 6 * Math.exp(-f / 55);
-        for (let k = 1; k <= 5; k++) {
-          const c = k * shaft;
-          const amp = 46 / k * (0.55 + 0.45 * j / (nz - 1));
-          v += amp * Math.exp(-Math.pow(f - c, 2) / 18);
-        }
-        v += 20 * Math.exp(-Math.pow(f - 118, 2) / 60)
-           * Math.exp(-Math.pow(rpm - 2600, 2) / 900000);
-        values.push(Math.round(v * 10) / 10);
-      }
-    }
-    return {
-      name: "Autospectrum Waterfall (Run-up)",
-      title: "Autospectrum Waterfall (Run-up)",
-      subtitle: "Working: Input: FFT Analyzer - live web demo",
-      nx: nx, nz: nz, values: values,
-      xFirst: 0, xDelta: 2.5, xUnit: "Hz",
-      zFirst: 1000, zDelta: 50, zUnit: "RPM",
-      isDb: true, dbReference: 2e-5, amplitudeUnit: "Pa"
-    };
-  }
 
   function autospectrum2d() {
     const n = 801, a = [], b = [];
@@ -126,7 +102,6 @@
   }
 
   const DEMOS = {
-    waterfall: waterfall3d,
     autospectrum: autospectrum2d,
     order: order2d,
     cpb: cpb2d
@@ -135,13 +110,12 @@
   // Optional external samples: samples/<name>.json in
   // NVHLab payload format replaces the built-in data.
   const SAMPLE_FILES = {
-    waterfall: "samples/waterfall.json",
     autospectrum: "samples/autospectrum.json",
     order: "samples/order.json",
     cpb: "samples/cpb.json"
   };
   const sampleCache = {};
-  let currentDemo = "waterfall";
+  let currentDemo = "wave";
 
   async function loadSample(name) {
     if (name in sampleCache) return sampleCache[name];
@@ -149,7 +123,7 @@
     const file = SAMPLE_FILES[name];
     if (file && typeof fetch !== "undefined") {
       try {
-        const res = await fetch(file + "?v=4");
+        const res = await fetch(file + "?v=5");
         if (res.ok) {
           const data = await res.json();
           if (data && typeof data === "object")
@@ -166,19 +140,41 @@
     document.querySelectorAll("[data-demo]").forEach(btn => {
       btn.classList.toggle("on", btn.dataset.demo === name);
     });
-    const make = DEMOS[name] || waterfall3d;
-    const payload = (await loadSample(name)) || make();
-    if (currentDemo !== name) return false;
     const api = window.ActiveGL3D;
-    const ok = api && api._test
-      && api._test.applyNvhlabPayload(payload);
+    let ok = false;
+    if (name === "wave") {
+      // Live rippling surface, animated by graph.js.
+      ok = !!(api && api.showWaveDemo && api.showWaveDemo());
+    } else {
+      const make = DEMOS[name] || autospectrum2d;
+      const payload = (await loadSample(name)) || make();
+      if (currentDemo !== name) return false;
+      ok = !!(api && api._test
+        && api._test.applyNvhlabPayload(payload));
+    }
     const note = document.getElementById("demoNote");
     if (note) note.textContent = ok
-      ? "Right-click the graph (or Properties) for the full "
-        + "property pages. Drag to rotate / pan, wheel to zoom, "
-        + "arrow keys move the cursor."
+      ? (name === "wave"
+          ? "Live wave surface. Drag to rotate, wheel to zoom, "
+            + "Space pauses the ripples, Ctrl+click places the "
+            + "cursor. Right-click (or Properties) for the full "
+            + "property pages."
+          : "Right-click the graph (or Properties) for the full "
+            + "property pages. Drag to rotate / pan, wheel to zoom, "
+            + "arrow keys move the cursor.")
       : "Graph failed to load - please reload the page.";
     return !!ok;
+  }
+
+  // The Properties button floats over the graph title
+  // row. Its top must follow the tab bar height: at
+  // browser zoom / narrow widths the tabs wrap to two
+  // rows and a fixed top put the button on the tabs.
+  function placePropsBtn() {
+    const bar = document.querySelector(".tabsBar");
+    const btn = document.getElementById("ag3dPropsBtn");
+    if (bar && btn)
+      btn.style.top = (bar.offsetHeight + 6) + "px";
   }
 
   function start() {
@@ -188,14 +184,19 @@
     const card = document.getElementById("demoCard");
     const btn = document.getElementById("ag3dPropsBtn");
     if (card && btn) card.appendChild(btn);
+    placePropsBtn();
+    window.addEventListener("resize", placePropsBtn);
     document.querySelectorAll("[data-demo]").forEach(el => {
-      el.addEventListener("click", () => show(el.dataset.demo));
+      el.addEventListener("click", () => {
+        placePropsBtn();
+        show(el.dataset.demo);
+      });
     });
-    show("waterfall");
+    show("wave");
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { DEMOS, SAMPLE_FILES, waterfall3d,
+    module.exports = { DEMOS, SAMPLE_FILES,
                        autospectrum2d, order2d, cpb2d };
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start);
