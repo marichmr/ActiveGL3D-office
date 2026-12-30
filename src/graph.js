@@ -434,7 +434,7 @@
     objectHeight:1.0, imageWidth:640, imageHeight:480,
     copyFileKind:"Bitmapfile", bitmapDpi:300,
     axisArrowVisible:true, memorySaveMode:false,
-    axisConvert:true, topViewMode:false,
+    axisConvert:false, topViewMode:false,
     transformMode:"Rotation",
     xAxis: defaultAxis(0,200,"Hz"),
     yAxis: Object.assign(defaultAxis(-58.64,21.36,"m/s2"),
@@ -1079,15 +1079,16 @@
   // cube plus its axis panels fit the canvas with margins
   // (see computeLayout); pan offsets add on top.
   let lastLayout = null;
-  // Original top view: frequency (X in Hz) vertical with
-  // Z (time/RPM) horizontal; position maps keep X
-  // horizontal and Z vertical. Add-in model Z runs
+  // Original top view orientation follows AxisConvert
+  // only (default off; set automatically when the Z
+  // unit is "s"): unchecked X horizontal / Z vertical,
+  // checked X vertical / Z horizontal. The X unit alone
+  // never swaps them (Order2Freq flipped the map).
+  // Add-in model Z runs
   // min(-0.5) -> max(+0.5), so the frequency orientation
   // is azimuth -90 / elevation -90 here (DLL: 90/90).
   function topFreqVertical() {
-    return props.topViewMode
-      && (props.xAxis.unit === "Hz"
-          || xViewMode() === "Order2Freq");
+    return props.topViewMode && !!props.axisConvert;
   }
   function topViewAngles() {
     return topFreqVertical()
@@ -1361,7 +1362,9 @@
       // Silhouette edge selection with placement preference.
       const bonus = 0.06 * Math.min(w, h);
       let best = null;
-      for (const edge of axisEdges(def.axis)) {
+      for (const edge of axisEdges(
+          props.axisConvert && !props.topViewMode
+            && def.axis !== 1 ? 2 - def.axis : def.axis)) {
         const A = projectFor(m, edge[0][0], edge[0][1], edge[0][2], w, h);
         const B = projectFor(m, edge[1][0], edge[1][1], edge[1][2], w, h);
         const mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
@@ -1391,8 +1394,10 @@
         }
         if (def.axis === 1 && mid[0] < center[0])
           score += bonus / 3;                              // Y left
-        const isOrig = edge[0].every((v, k) => v === orig[def.axis][0][k])
-          && edge[1].every((v, k) => v === orig[def.axis][1][k]);
+        const origAxis = props.axisConvert && !props.topViewMode
+          && def.axis !== 1 ? 2 - def.axis : def.axis;
+        const isOrig = edge[0].every((v, k) => v === orig[origAxis][0][k])
+          && edge[1].every((v, k) => v === orig[origAxis][1][k]);
         if (isOrig) score += 0.01;
         const cand = { edge, A, B, mid, d, len, dist, score };
         if (!best || score > best.score) best = cand;
@@ -1732,7 +1737,12 @@
     return rgb;
   }
   function vertex(i, j) {
-    const x = xVertexPos(i, j), z = j / (NZ - 1) - 0.5;
+    let x = xVertexPos(i, j), z = j / (NZ - 1) - 0.5;
+    // AxisConvert transposes the surface outside
+    // TopView (TopView swaps by camera instead).
+    if (props.axisConvert && !props.topViewMode) {
+      const t = x; x = z; z = t;
+    }
     const h = heights[j * NX + i];
     // DLL build_surface_vertices: y = (v - zmid) / zrange
     // * 0.5, i.e. the frame min/max fill [-0.25, 0.25].
@@ -2942,6 +2952,11 @@
     xData.dataKind = String(data.dataKind || "");
     zData.min = props.zAxis.min; zData.max = props.zAxis.max;
     xViewSaved.valid = false;
+    // AxisConvert travels in the payload; older payloads
+    // fall back to the original rule (Z unit "s").
+    props.axisConvert = typeof data.axisConvert === "boolean"
+      ? data.axisConvert
+      : String(data.zUnit || "") === "s";
     props.xAxisViewMode = "NONE";
     if (data.xAxisViewMode === "Freq2Order"
         || data.xAxisViewMode === "Order2Freq")
@@ -5812,7 +5827,7 @@
         };
     }
     return JSON.stringify({
-      version: 17,
+      version: 18,
       props: JSON.parse(JSON.stringify(props)),
       planeImages: planeImages,
       functionMode: functionMode,
@@ -5836,6 +5851,13 @@
     if (!data || typeof data !== "object" || !data.props)
       return false;
     mergeProps(props, data.props);
+    if (!(data.version >= 18)) {
+      // Pre-v42 defaulted AxisConvert on and ignored it
+      // in TopView; a saved true is that default. The
+      // original default is off, on only for Z unit "s".
+      props.axisConvert =
+        String(props.zAxis && props.zAxis.unit || "") === "s";
+    }
     // Migrate pre-v10 graph type variants to the unified
     // types plus Color mode (DLL v13 saved-settings rule).
     migrateGraphType(props);
