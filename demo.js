@@ -3,6 +3,14 @@
 // renderer that runs inside Excel / PowerPoint / Word
 // runs here in a plain browser. Demo payloads use the
 // NVHLab embed format (applyNvhlabPayload).
+//
+// Replacing a sample graph: put an NVHLab payload JSON
+// file in samples/ with the same name (waterfall.json,
+// autospectrum.json, order.json, cpb.json) and publish
+// again - no code change needed. If a sample file is
+// missing or invalid, the built-in simulated data below
+// is shown instead. See README-DEMO.md for the payload
+// format and for adding a new tab.
 (function () {
   "use strict";
 
@@ -124,14 +132,46 @@
     cpb: cpb2d
   };
 
-  function show(name) {
-    const make = DEMOS[name] || waterfall3d;
-    const api = window.ActiveGL3D;
-    const ok = api && api._test
-      && api._test.applyNvhlabPayload(make());
+  // Optional external samples: samples/<name>.json in
+  // NVHLab payload format replaces the built-in data.
+  const SAMPLE_FILES = {
+    waterfall: "samples/waterfall.json",
+    autospectrum: "samples/autospectrum.json",
+    order: "samples/order.json",
+    cpb: "samples/cpb.json"
+  };
+  const sampleCache = {};
+  let currentDemo = "waterfall";
+
+  async function loadSample(name) {
+    if (name in sampleCache) return sampleCache[name];
+    let payload = null;
+    const file = SAMPLE_FILES[name];
+    if (file && typeof fetch !== "undefined") {
+      try {
+        const res = await fetch(file + "?v=4");
+        if (res.ok) {
+          const data = await res.json();
+          if (data && typeof data === "object")
+            payload = data;
+        }
+      } catch (err) { payload = null; }
+    }
+    sampleCache[name] = payload;
+    return payload;
+  }
+
+  async function show(name) {
+    currentDemo = name;
     document.querySelectorAll("[data-demo]").forEach(btn => {
       btn.classList.toggle("on", btn.dataset.demo === name);
     });
+    const make = DEMOS[name] || waterfall3d;
+    const payload = (await loadSample(name)) || make();
+    if (currentDemo !== name) return false;
+    const api = window.ActiveGL3D;
+    const ok = api && api._test
+      && api._test.applyNvhlabPayload(payload);
     const note = document.getElementById("demoNote");
     if (note) note.textContent = ok
       ? "Right-click the graph (or Properties) for the full "
@@ -155,8 +195,8 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { DEMOS, waterfall3d, autospectrum2d,
-                       order2d, cpb2d };
+    module.exports = { DEMOS, SAMPLE_FILES, waterfall3d,
+                       autospectrum2d, order2d, cpb2d };
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start);
   } else {

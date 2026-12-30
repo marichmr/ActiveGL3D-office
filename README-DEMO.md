@@ -1,4 +1,4 @@
-# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v3
+# ActiveGL2D / ActiveGL3D 웹 홍보 데모 v4
 
 Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모입니다.
 웹 전용 그래프를 새로 만들지 않았습니다. Excel·PowerPoint·Word 안에서
@@ -50,3 +50,100 @@ Office 추가 기능 v39의 `src/graph.js`를 그대로 재사용한 웹 데모�
 - 헤더를 줄여 탭과 그래프가 첫 화면에 함께 들어오게 했습니다.
 - 게시 후에는 Ctrl+F5로 새로고침하고, 탭 띠에 'Demo v3'가 보이는지 확인하세요.
   보이지 않으면 옛 페이지가 캐시된 것이거나 업로드가 반영되지 않은 것입니다.
+
+
+## v4 변경
+
+- 데모 페이지 설명을 영어로만 표시합니다. 헤더와 그래프 선택
+  탭에 있던 한국어 문구를 뺐습니다.
+- 속성창 느낌표(!) 도움말도 데모 페이지에서는 영어로 나옵니다.
+  Office 추가 기능에서는 종전처럼 한국어로 나옵니다
+  (`index.html`이 `window.ActiveGLHelpLanguage = "en"`을
+  설정하고, 추가 기능 페이지는 설정하지 않습니다).
+- 그래프 샘플을 `samples/` 폴더의 JSON 파일로 교체할 수
+  있게 했습니다. 아래 "그래프 샘플 교체 방법"을 보세요.
+- 게시 후에는 Ctrl+F5로 새로고침하고, 탭 띠에 'Demo v4'가
+  보이는지 확인하세요.
+
+
+## 그래프 샘플 교체 방법
+
+### 방법 1. 샘플 JSON 파일만 교체 (권장, 코드 수정 없음)
+
+`samples/` 폴더에 탭별 샘플 파일이 들어 있습니다.
+
+- `samples/waterfall.json` — 1. 3D Waterfall
+- `samples/autospectrum.json` — 2. 2D Autospectrum
+- `samples/order.json` — 3. Order Tracking
+- `samples/cpb.json` — 4. CPB 1/3 Octave
+
+같은 이름의 파일 내용만 NVHLab 페이로드 JSON으로 바꾸고
+GitHub 저장소에 다시 올리면 그 그래프가 교체됩니다.
+파일을 지우면 내장 시뮬레이션 데이터가 다시 나옵니다.
+업로드할 때 `samples` 폴더 구조가 유지되어야 합니다.
+구조가 깨져 파일이 루트에 올라가면 내장 데이터가 나옵니다.
+
+페이로드 형식은 NVHLab이 Office 문서에 임베드하는 것과
+같은 JSON입니다.
+
+3D 그래프 예:
+
+```json
+{
+  "name": "Autospectrum Waterfall (Run-up)",
+  "title": "Autospectrum Waterfall (Run-up)",
+  "subtitle": "Working: Input: FFT Analyzer",
+  "nx": 81, "nz": 61,
+  "values": [34.1, 34.0],
+  "xFirst": 0, "xDelta": 2.5, "xUnit": "Hz",
+  "zFirst": 1000, "zDelta": 50, "zUnit": "RPM",
+  "isDb": true, "dbReference": 0.00002, "amplitudeUnit": "Pa"
+}
+```
+
+- `values`는 `nz`행 × `nx`열을 한 줄로 편 배열입니다
+  (위 예의 두 숫자는 자리 표시이며 실제로는 `nx*nz`개).
+  첫 행이 `zFirst`, 행 간격이 `zDelta`입니다.
+- `isDb`가 true이면 값은 dB 표시값입니다.
+
+2D 그래프 예:
+
+```json
+{
+  "graphType": "2d",
+  "name": "Autospectrum (Mic 1)",
+  "title": "Autospectrum (Mic 1 / Mic 2)",
+  "subtitle": "Working: Input: FFT Analyzer",
+  "xFirst": 0, "xDelta": 2.5, "xUnit": "Hz",
+  "isDb": true, "dbReference": 0.00002, "amplitudeUnit": "Pa",
+  "series": [
+    { "name": "Autospectrum (Mic 1)", "values": [48.2, 47.9] },
+    { "name": "Autospectrum (Mic 2)", "values": [41.0, 40.5] }
+  ]
+}
+```
+
+- 시리즈를 더 넣으면 겹쳐 그려집니다. CPB는
+  `"kind": "CPB"`와 밴드 중심 배열 `"xValues": [10, 12.6]`를
+  함께 넣습니다. 지금 `samples/cpb.json`이 그 예입니다.
+- 실측 그래프를 샘플로 쓰고 싶으면 NVHLab 프로젝트나
+  임베드한 Office 문서를 주세요. 이 JSON 형식으로 변환해
+  드립니다.
+
+### 방법 2. 내장 시뮬레이션 데이터 수정
+
+`demo.js`의 `waterfall3d()`, `autospectrum2d()`,
+`order2d()`, `cpb2d()` 함수가 내장 데이터를 만듭니다.
+피크 위치·크기 같은 수치를 바꾸면 시뮬레이션 모양이
+바뀝니다. 단, `samples/`에 같은 탭의 JSON이 있으면
+그 파일이 우선합니다.
+
+### 탭 추가
+
+1. `index.html` 탭 목록에 버튼을 하나 추가합니다.
+   예: `<button type="button" data-demo="time">5. Time Waveform</button>`
+   탭 제목의 `(4)` 숫자도 함께 바꿉니다.
+2. `demo.js`의 `DEMOS`에 같은 이름으로 데이터 함수를,
+   `SAMPLE_FILES`에 `samples/time.json` 경로를 등록합니다.
+3. `samples/time.json`을 넣으면 그 파일이, 없으면
+   데이터 함수 결과가 표시됩니다.

@@ -8,7 +8,7 @@
 <link rel="icon" href="assets/icon-32.png" />
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; font-family:"Segoe UI", "Malgun Gothic", sans-serif;
+  body { margin:0; font-family:"Segoe UI", Arial, sans-serif;
     color:#1B1B1B; background:#F7F9FC; }
   header { background:#0B2C4A; color:#fff; padding:16px 20px 14px; }
   .wrap { max-width:1180px; margin:0 auto; padding:0 20px; }
@@ -74,8 +74,7 @@
     <div>
       <h1>ActiveGL2D / ActiveGL3D Live Demo</h1>
       <p>AVISS NVHLab graph objects, running live in your browser -
-         the same graphs embed in Excel, PowerPoint and Word reports.
-         <br />브라우저에서 바로 돌아가는 AVISS NVHLab 그래프 개체 데모입니다.</p>
+         the same graphs embed in Excel, PowerPoint and Word reports.</p>
     </div>
   </div>
 </header>
@@ -83,7 +82,7 @@
 <main class="wrap">
   <div id="demoCard">
   <div class="tabsBar">
-    <p class="tabsLabel">Select demo graph / 그래프 선택 (4) - Demo v3</p>
+    <p class="tabsLabel">Select demo graph (4) - Demo v4</p>
     <div class="tabs" role="tablist" aria-label="Demo graphs">
       <button type="button" data-demo="waterfall" class="on">1. 3D Waterfall</button>
       <button type="button" data-demo="autospectrum">2. 2D Autospectrum</button>
@@ -169,7 +168,8 @@
   </div>
 </footer>
 
-<script src="src/graph.js?v=39"></script>
-<script src="demo.js?v=3"></script>
+<script>window.ActiveGLHelpLanguage = "en";</script>
+<script src="src/graph.js?v=40"></script>
+<script src="demo.js?v=4"></script>
 </body>
 </html>
