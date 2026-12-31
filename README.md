@@ -1,8 +1,23 @@
-# ActiveGL3D Office 추가 기능 (v43)
+# ActiveGL3D Office 추가 기능 (v44)
 
 Office 문서 안에 살아 있는 3D 그래프를 넣는 ActiveX 대체 방안입니다.
 1단계(문서 안 그래프 삽입·회전 확인)에 이어 축정보 표시와
 프로퍼티 페이지를 추가했고, 3단계에서 9개 페이지 전부를 원본 항목대로 채웠습니다.
+
+## v44 변경 (2026-12-31)
+
+- **저장소 분리**: 이 패키지는 Office 추가 기능 전용이며
+  GitHub 저장소 `marichmr/ActiveGL3D-office`에만 올립니다.
+  게시 주소는 https://marichmr.github.io/ActiveGL3D-office/
+  입니다. 웹 홍보 데모는 별도 저장소 `ActiveGL-WebDemo`
+  (게시 주소 https://marichmr.github.io/ActiveGL-WebDemo/)로
+  분리했으므로, 데모 zip을 이 저장소에 올리면 안 됩니다.
+  데모가 덮어쓴 루트 `index.html`은 이 v44 내용물을 저장소
+  루트에 다시 덮어쓰면 추가 기능 안내 페이지로 복원됩니다.
+  (데모 파일 `demo.js`, `samples/`가 저장소에 남아 있어도
+  추가 기능 동작에는 영향이 없지만, 지워 두는 편이 깨끗합니다.)
+- 그래프 렌더러 `src/graph.js` 내용은 v43과 같습니다.
+  매니페스트 1.0.44.0, graph.js?v=44.
 
 ## v43 변경 (2026-12-30)
 
